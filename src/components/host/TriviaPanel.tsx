@@ -1,20 +1,19 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { updateEventSettings, uploadEventAsset } from "@/lib/host/api";
-import type { HostEvent } from "@/lib/host/api";
 import {
   deleteTriviaQuestion,
-  fetchTriviaConfig,
   getTriviaLeaderboard,
   listTriviaQuestions,
   moveTriviaQuestion,
   resetTriviaRuns,
   saveTriviaQuestion,
+  saveTriviaQuiz,
+  uploadTriviaAsset,
+  type TriviaQuiz,
   type TriviaQuestionRow,
 } from "@/lib/trivia/api";
 import {
-  DEFAULT_TRIVIA_CONFIG,
   EMPTY_ENDING_BLOCK,
   videoEmbedUrl,
   type EndingBlock,
@@ -53,11 +52,11 @@ const BLOCK_KINDS: readonly { key: EndingBlockKind; label: string; hint: string 
 ];
 
 interface TriviaPanelProps {
-  readonly event: HostEvent;
+  readonly quiz: TriviaQuiz;
 }
 
-export function TriviaPanel({ event }: TriviaPanelProps) {
-  const [config, setConfig] = useState<TriviaConfig>(DEFAULT_TRIVIA_CONFIG);
+export function TriviaPanel({ quiz }: TriviaPanelProps) {
+  const [config, setConfig] = useState<TriviaConfig>(quiz.config);
   const [questions, setQuestions] = useState<TriviaQuestionRow[]>([]);
   const [board, setBoard] = useState<TriviaLeaderboardRow[]>([]);
   const [draft, setDraft] = useState<TriviaQuestionInput | null>(null);
@@ -75,18 +74,16 @@ export function TriviaPanel({ event }: TriviaPanelProps) {
   */
   const playUrl = `${publicOrigin(
     typeof window === "undefined" ? "" : window.location.origin,
-  )}/trivia/${event.code}`;
+  )}/trivia`;
 
   const reload = useCallback(async () => {
-    const [nextConfig, rows, leaderboard] = await Promise.all([
-      fetchTriviaConfig(event.id),
-      listTriviaQuestions(event.id).catch(() => []),
-      getTriviaLeaderboard(event.code, null, 50).catch(() => []),
+    const [rows, leaderboard] = await Promise.all([
+      listTriviaQuestions(quiz.id).catch(() => []),
+      getTriviaLeaderboard(quiz.slug, null, 50).catch(() => []),
     ]);
-    setConfig(nextConfig);
     setQuestions(rows);
     setBoard(leaderboard);
-  }, [event.id, event.code]);
+  }, [quiz.id, quiz.slug]);
 
   useEffect(() => {
     let cancelled = false;
@@ -130,11 +127,11 @@ export function TriviaPanel({ event }: TriviaPanelProps) {
     (next: TriviaConfig, message: string) => {
       setConfig(next);
       void run(async () => {
-        await updateEventSettings(event.id, { triviaConfig: next });
+        await saveTriviaQuiz(quiz.id, next);
         return message;
       });
     },
-    [event.id, run],
+    [quiz.id, run],
   );
 
   // ---- 題目 ----
@@ -144,12 +141,12 @@ export function TriviaPanel({ event }: TriviaPanelProps) {
       return;
     }
     void run(async () => {
-      await saveTriviaQuestion(event.id, draft);
+      await saveTriviaQuestion(quiz.id, draft);
       await reload();
       setDraft(null);
       return "已儲存。";
     });
-  }, [draft, event.id, run, reload]);
+  }, [draft, quiz.id, run, reload]);
 
   // ---- 週年回顧 ----
 
@@ -219,7 +216,7 @@ export function TriviaPanel({ event }: TriviaPanelProps) {
             {playUrl}
           </code>
           <a
-            href={`/trivia/${event.code}`}
+            href="/trivia"
             target="_blank"
             rel="noreferrer"
             className={BTN}
@@ -287,10 +284,10 @@ export function TriviaPanel({ event }: TriviaPanelProps) {
                   return;
                 }
                 void run(async () => {
-                  const url = await uploadEventAsset(event.id, file, "trivia-bgm");
+                  const url = await uploadTriviaAsset(quiz.id, file, "bgm");
                   const next = { ...config, bgmUrl: url };
                   setConfig(next);
-                  await updateEventSettings(event.id, { triviaConfig: next });
+                  await saveTriviaQuiz(quiz.id, next);
                   return "音樂已上傳。";
                 });
               }}
@@ -517,7 +514,7 @@ export function TriviaPanel({ event }: TriviaPanelProps) {
               return;
             }
             void run(async () => {
-              const url = await uploadEventAsset(event.id, file, "trivia-story");
+              const url = await uploadTriviaAsset(quiz.id, file, "story");
               const blocks = config.ending.blocks.map((block, i) =>
                 i === target ? { ...block, url } : block,
               );
@@ -526,7 +523,7 @@ export function TriviaPanel({ event }: TriviaPanelProps) {
                 ending: { ...config.ending, blocks },
               };
               setConfig(next);
-              await updateEventSettings(event.id, { triviaConfig: next });
+              await saveTriviaQuiz(quiz.id, next);
               return "照片已上傳。";
             });
           }}
@@ -681,14 +678,15 @@ export function TriviaPanel({ event }: TriviaPanelProps) {
             type="button"
             disabled={busy || board.length === 0}
             onClick={() => {
+              const confirmWith = config.title || quiz.slug;
               const typed = window.prompt(
-                `清掉所有人的作答紀錄與排行榜，無法復原。\n確定的話請輸入活動名稱：${event.name}`,
+                `清掉所有人的作答紀錄與排行榜，無法復原。\n確定的話請輸入測驗標題：${confirmWith}`,
               );
               if (typed === null) {
                 return;
               }
               void run(async () => {
-                const wiped = await resetTriviaRuns(event.id, typed);
+                const wiped = await resetTriviaRuns(quiz.id, typed);
                 await reload();
                 return `已清除 ${wiped} 筆。`;
               });

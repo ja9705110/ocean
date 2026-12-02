@@ -6,6 +6,7 @@ import { BgmPlayer } from "@/components/trivia/BgmPlayer";
 import { EndingStory } from "@/components/trivia/EndingStory";
 import { getOrCreateDeviceToken } from "@/lib/device";
 import {
+  DEFAULT_SLUG,
   getTriviaIntro,
   getTriviaLeaderboard,
   getTriviaStanding,
@@ -49,10 +50,14 @@ const GOLD_TEXT = {
 type Phase = "loading" | "cover" | "question" | "reveal" | "result";
 
 interface TriviaPlayProps {
-  readonly code: string;
+  /**
+   * 哪一份測驗。現在整個站只有一份（'main'），
+   * 留著這個參數是為了以後想同時辦第二份時不必改這個元件。
+   */
+  readonly slug?: string;
 }
 
-export function TriviaPlay({ code }: TriviaPlayProps) {
+export function TriviaPlay({ slug = DEFAULT_SLUG }: TriviaPlayProps = {}) {
   const [phase, setPhase] = useState<Phase>("loading");
   const [intro, setIntro] = useState<TriviaIntro | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -87,7 +92,7 @@ export function TriviaPlay({ code }: TriviaPlayProps) {
     const load = async () => {
       await Promise.resolve();
       try {
-        const found = await getTriviaIntro(code);
+        const found = await getTriviaIntro(slug);
         if (cancelled) {
           return;
         }
@@ -105,7 +110,7 @@ export function TriviaPlay({ code }: TriviaPlayProps) {
     return () => {
       cancelled = true;
     };
-  }, [code]);
+  }, [slug]);
 
   // 倒數要走，畫面就得定期重繪。只在答題中跑，其餘時候不必
   useEffect(() => {
@@ -135,18 +140,18 @@ export function TriviaPlay({ code }: TriviaPlayProps) {
   const loadResult = useCallback(async (id: string) => {
     const [mine, rows] = await Promise.all([
       getTriviaStanding(id, deviceRef.current).catch(() => null),
-      getTriviaLeaderboard(code, deviceRef.current, 20).catch(() => []),
+      getTriviaLeaderboard(slug, deviceRef.current, 20).catch(() => []),
     ]);
     setStanding(mine);
     setBoard(rows);
     setPhase("result");
-  }, [code]);
+  }, [slug]);
 
   const begin = useCallback(async () => {
     setBusy(true);
     setError(null);
     try {
-      const started = await startTriviaRun(code, deviceRef.current, nickname);
+      const started = await startTriviaRun(slug, deviceRef.current, nickname);
       setRunId(started.runId);
       await loadQuestion(started.runId);
     } catch (e) {
@@ -154,7 +159,7 @@ export function TriviaPlay({ code }: TriviaPlayProps) {
     } finally {
       setBusy(false);
     }
-  }, [code, nickname, loadQuestion]);
+  }, [slug, nickname, loadQuestion]);
 
   const answer = useCallback(
     async (choice: number) => {
@@ -325,9 +330,7 @@ function Cover({
         >
           {config.title || "冷知識測驗"}
         </h1>
-        <p className="mt-3 text-xs tracking-[0.2em] text-[#7fa0c8]">
-          {intro.eventName}
-        </p>
+
       </div>
 
       {config.intro ? (

@@ -4,6 +4,7 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   DEFAULT_TRIVIA_CONFIG,
   parseTriviaConfig,
+  toEndingJson,
   type TriviaConfig,
 } from "@/lib/trivia/ending";
 import type {
@@ -13,12 +14,21 @@ import type {
   TriviaQuestionInput,
 } from "@/lib/trivia/types";
 
-/** 線上冷知識測驗的資料存取（T1） */
+/**
+ * 線上冷知識測驗的資料存取（T1）。
+ *
+ * 這一套不認識活動、不認識活動代碼——它是一個獨立的平台，
+ * 網址就是 /trivia。slug 預設是 'main'，整個專案只有一份測驗；
+ * 留著這個參數只是為了以後想同時辦第二份時不必改介面。
+ */
+
+export const DEFAULT_SLUG = "main";
 
 function translateRpcError(message: string): string {
   if (
     message.includes("schema cache") ||
-    message.includes("Could not find the function")
+    message.includes("Could not find the function") ||
+    message.includes("does not exist")
   ) {
     return "這個資料庫還沒安裝測驗功能。請到 Supabase 的 SQL Editor 執行 setup_trivia.sql（貼上後按 Ctrl/Cmd + A 全選再 Run），完成後重新整理這一頁。";
   }
@@ -31,8 +41,14 @@ function translateRpcError(message: string): string {
   if (message.includes("NICKNAME_REQUIRED")) {
     return "請先輸入一個暱稱。";
   }
-  if (message.includes("EVENT_NOT_FOUND")) {
-    return "找不到這場活動。";
+  if (message.includes("QUIZ_NOT_FOUND")) {
+    return "找不到這場測驗。";
+  }
+  if (message.includes("NOT_QUIZ_OWNER")) {
+    return "這份測驗不是你建立的，所以改不了。";
+  }
+  if (message.includes("NOT_SIGNED_IN")) {
+    return "請先登入。";
   }
   if (message.includes("RUN_NOT_FOUND")) {
     return "這一輪已經失效了，請重新開始。";
@@ -50,17 +66,18 @@ function toNumber(value: unknown, fallback = 0): number {
 // ============================================================
 
 export interface TriviaIntro {
-  readonly eventId: string;
-  readonly eventName: string;
+  readonly quizId: string;
   readonly config: TriviaConfig;
   readonly questionTotal: number;
   readonly playerCount: number;
 }
 
-export async function getTriviaIntro(code: string): Promise<TriviaIntro | null> {
+export async function getTriviaIntro(
+  slug: string = DEFAULT_SLUG,
+): Promise<TriviaIntro | null> {
   const supabase = getSupabaseBrowserClient();
   const { data, error } = await supabase.rpc("get_trivia_intro", {
-    p_code: code,
+    p_slug: slug,
   });
 
   if (error) {
@@ -68,9 +85,12 @@ export async function getTriviaIntro(code: string): Promise<TriviaIntro | null> 
   }
 
   const row = ((data ?? []) as {
-    event_id: string;
-    event_name: string;
-    config: unknown;
+    quiz_id: string;
+    title: string;
+    intro: string;
+    bgm_url: string;
+    is_open: boolean;
+    ending: unknown;
     question_total: number | string;
     player_count: number | string;
   }[])[0];
@@ -80,9 +100,14 @@ export async function getTriviaIntro(code: string): Promise<TriviaIntro | null> 
   }
 
   return {
-    eventId: row.event_id,
-    eventName: row.event_name,
-    config: parseTriviaConfig(row.config),
+    quizId: row.quiz_id,
+    config: parseTriviaConfig({
+      title: row.title,
+      intro: row.intro,
+      bgmUrl: row.bgm_url,
+      isOpen: row.is_open,
+      ending: row.ending,
+    }),
     questionTotal: toNumber(row.question_total),
     playerCount: toNumber(row.player_count),
   };
@@ -93,13 +118,13 @@ export async function getTriviaIntro(code: string): Promise<TriviaIntro | null> 
 // ============================================================
 
 export async function startTriviaRun(
-  code: string,
+  slug: string,
   deviceToken: string,
   nickname: string,
 ): Promise<{ readonly runId: string; readonly questionTotal: number }> {
   const supabase = getSupabaseBrowserClient();
   const { data, error } = await supabase.rpc("start_trivia_run", {
-    p_code: code,
+    p_slug: slug,
     p_device_token: deviceToken,
     p_nickname: nickname,
   });
@@ -205,13 +230,13 @@ export async function submitTriviaAnswer(
 // ============================================================
 
 export async function getTriviaLeaderboard(
-  code: string,
+  slug: string,
   deviceToken: string | null,
   limit = 20,
 ): Promise<TriviaLeaderboardRow[]> {
   const supabase = getSupabaseBrowserClient();
   const { data, error } = await supabase.rpc("trivia_leaderboard", {
-    p_code: code,
+    p_slug: slug,
     p_limit: limit,
     p_device_token: deviceToken,
   });
@@ -286,7 +311,121 @@ export async function getTriviaStanding(
 }
 
 // ============================================================
-// 出題（主持人）
+// 後台
+// ============================================================
+
+export interface TriviaQuiz {
+  readonly id: string;
+  readonly slug: string;
+  /** 這份測驗是不是我建立的。不是的話後台一律唯讀 */
+  readonly isMine: boolean;
+  readonly config: TriviaConfig;
+}
+
+/**
+ * 取得（必要時建立）這份測驗。
+ *
+ * 第一個登入後台的人成為擁有者。這是一個私人部署的平台，
+ * 不是公開註冊的服務，所以「先到先得」是夠用的——
+ * 而且它只發生一次。
+ */
+export async function ensureTriviaQuiz(
+  slug: string = DEFAULT_SLUG,
+): Promise<TriviaQuiz> {
+  const supabase = getSupabaseBrowserClient();
+  const { data, error } = await supabase.rpc("ensure_trivia_quiz", {
+    p_slug: slug,
+  });
+
+  if (error) {
+    throw new Error(translateRpcError(error.message));
+  }
+
+  const row = ((data ?? []) as {
+    id: string;
+    slug: string;
+    is_mine: boolean;
+    title: string;
+    intro: string;
+    bgm_url: string;
+    is_open: boolean;
+    ending: unknown;
+  }[])[0];
+
+  if (!row) {
+    throw new Error("建立測驗失敗，請重新整理再試一次。");
+  }
+
+  return {
+    id: row.id,
+    slug: row.slug,
+    isMine: row.is_mine,
+    config: parseTriviaConfig({
+      title: row.title,
+      intro: row.intro,
+      bgmUrl: row.bgm_url,
+      isOpen: row.is_open,
+      ending: row.ending,
+    }),
+  };
+}
+
+export async function saveTriviaQuiz(
+  quizId: string,
+  config: TriviaConfig,
+): Promise<void> {
+  const supabase = getSupabaseBrowserClient();
+  const { error } = await supabase.rpc("save_trivia_quiz", {
+    p_quiz_id: quizId,
+    p_title: config.title,
+    p_intro: config.intro,
+    p_bgm_url: config.bgmUrl,
+    p_is_open: config.isOpen,
+    p_ending: toEndingJson(config.ending),
+  });
+
+  if (error) {
+    throw new Error(translateRpcError(error.message));
+  }
+}
+
+/**
+ * 上傳照片或音檔。
+ *
+ * 測驗有自己的 bucket，不跟活動的素材混在一起——既有的 assets
+ * bucket 政策是綁在 events 上的，而這一套不認識 events。
+ */
+export async function uploadTriviaAsset(
+  quizId: string,
+  file: File,
+  kind: string,
+): Promise<string> {
+  const supabase = getSupabaseBrowserClient();
+  const extension = file.name.split(".").pop()?.toLowerCase() ?? "bin";
+  const path = `${quizId}/${kind}-${Date.now()}.${extension}`;
+
+  const { error } = await supabase.storage
+    .from("trivia")
+    .upload(path, file, { upsert: true, contentType: file.type });
+
+  if (error) {
+    if (error.message.includes("Bucket not found")) {
+      throw new Error(
+        "找不到 trivia 這個儲存空間。請先到 Supabase 的 SQL Editor 執行 setup_trivia.sql。",
+      );
+    }
+    if (error.message.includes("exceeded the maximum allowed size")) {
+      throw new Error("檔案太大了，上限是 10MB。");
+    }
+    throw new Error(error.message);
+  }
+
+  const { data } = supabase.storage.from("trivia").getPublicUrl(path);
+  return data.publicUrl;
+}
+
+// ============================================================
+// 出題
 // ============================================================
 
 export interface TriviaQuestionRow extends TriviaQuestionInput {
@@ -296,11 +435,11 @@ export interface TriviaQuestionRow extends TriviaQuestionInput {
 }
 
 export async function listTriviaQuestions(
-  eventId: string,
+  quizId: string,
 ): Promise<TriviaQuestionRow[]> {
   const supabase = getSupabaseBrowserClient();
   const { data, error } = await supabase.rpc("list_trivia_questions", {
-    p_event_id: eventId,
+    p_quiz_id: quizId,
   });
 
   if (error) {
@@ -333,12 +472,12 @@ export async function listTriviaQuestions(
 }
 
 export async function saveTriviaQuestion(
-  eventId: string,
+  quizId: string,
   input: TriviaQuestionInput,
 ): Promise<void> {
   const supabase = getSupabaseBrowserClient();
   const { error } = await supabase.rpc("upsert_trivia_question", {
-    p_event_id: eventId,
+    p_quiz_id: quizId,
     p_question_id: input.id,
     p_prompt: input.prompt,
     p_options: input.options,
@@ -378,37 +517,22 @@ export async function moveTriviaQuestion(
 }
 
 export async function resetTriviaRuns(
-  eventId: string,
-  confirmName: string,
+  quizId: string,
+  confirmTitle: string,
 ): Promise<number> {
   const supabase = getSupabaseBrowserClient();
   const { data, error } = await supabase.rpc("reset_trivia_runs", {
-    p_event_id: eventId,
-    p_confirm: confirmName,
+    p_quiz_id: quizId,
+    p_confirm: confirmTitle,
   });
 
   if (error) {
     if (error.message.includes("NAME_MISMATCH")) {
-      throw new Error("活動名稱不符，沒有清除任何東西。");
+      throw new Error("標題不符，沒有清除任何東西。");
     }
     throw new Error(translateRpcError(error.message));
   }
   return toNumber(data);
 }
 
-/** 後台讀目前的測驗設定 */
-export async function fetchTriviaConfig(eventId: string): Promise<TriviaConfig> {
-  const supabase = getSupabaseBrowserClient();
-  const { data, error } = await supabase
-    .from("events")
-    .select("trivia_config")
-    .eq("id", eventId)
-    .single();
-
-  if (error) {
-    // 還沒跑過 T1 的資料庫沒有這一欄，退回預設值而不是讓整頁開不起來
-    return DEFAULT_TRIVIA_CONFIG;
-  }
-
-  return parseTriviaConfig((data as { trivia_config?: unknown }).trivia_config);
-}
+export { DEFAULT_TRIVIA_CONFIG };

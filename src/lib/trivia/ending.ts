@@ -212,30 +212,22 @@ export function videoEmbedUrl(url: string): string | null {
 }
 
 /**
- * 寫回資料庫的形狀。
+ * 週年回顧寫回資料庫的形狀。
  *
- * 一定要列出每一個欄位，不能直接把 config 丟進去——
- * 漏掉一個就是「後台改了、按下去、回來還是原本那個」，而且不會報錯。
+ * 一定要列出每一個欄位，不能直接把物件丟進去——漏掉一個就是
+ * 「後台改了、按下去、回來還是原本那個」，而且不會報錯。
  * 這個專案在大螢幕的設定上已經犯過一次，所以 check:game 有一條
- * 通用檢查在比對兩邊的欄位。
+ * 在比對「存進去再讀出來」是不是原樣。
  */
-export function toTriviaConfigJson(
-  config: TriviaConfig,
-): Record<string, unknown> {
+export function toEndingJson(ending: TriviaEnding): Record<string, unknown> {
   return {
-    title: config.title,
-    intro: config.intro,
-    bgmUrl: config.bgmUrl,
-    isOpen: config.isOpen,
-    ending: {
-      title: config.ending.title,
-      intro: config.ending.intro,
-      blocks: config.ending.blocks.map((block) => ({
-        kind: block.kind,
-        title: block.title,
-        body: block.body,
-        url: block.url,
-      })),
-    },
+    title: ending.title,
+    intro: ending.intro,
+    blocks: ending.blocks.map((block) => ({
+      kind: block.kind,
+      title: block.title,
+      body: block.body,
+      url: block.url,
+    })),
   };
 }

@@ -2,35 +2,31 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { listMyEvents } from "@/lib/host/api";
-import type { HostEvent } from "@/lib/host/api";
 import { TriviaPanel } from "@/components/host/TriviaPanel";
+import { ensureTriviaQuiz, type TriviaQuiz } from "@/lib/trivia/api";
 
 /**
- * 後台的冷知識測驗分頁（T1）。
+ * 冷知識測驗的後台（T1）。
  *
- * 跟餅乾照片、簽名那幾頁一樣，從活動代碼找出活動本身再交給面板。
- * 測驗的設定比大螢幕那一整組短得多，但它有「題目」與「週年回顧」
- * 兩塊會長得很長的列表，放在主控台裡會把其他東西擠到看不見。
+ * 不屬於任何一場活動——這是一個獨立的平台，所以後台也獨立。
+ *
+ * 第一次有人登入進來時會自動建立那一份測驗，並把擁有權記在他身上。
+ * 之後其他人也看得到這一頁，但改不動任何東西（伺服器那端擋）。
  */
-export function TriviaConsole({ code }: { readonly code: string }) {
-  const [event, setEvent] = useState<HostEvent | null>(null);
+export function TriviaConsole() {
+  const [quiz, setQuiz] = useState<TriviaQuiz | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
+      // 讓狀態更新脫離 effect 的同步階段
       await Promise.resolve();
       try {
-        const all = await listMyEvents();
-        const found = all.find((item) => item.code === code) ?? null;
-        if (cancelled) {
-          return;
-        }
-        setEvent(found);
-        if (!found) {
-          setError("找不到這場活動，或它不是你建立的。");
+        const found = await ensureTriviaQuiz();
+        if (!cancelled) {
+          setQuiz(found);
         }
       } catch (e) {
         if (!cancelled) {
@@ -46,19 +42,14 @@ export function TriviaConsole({ code }: { readonly code: string }) {
     return () => {
       cancelled = true;
     };
-  }, [code]);
+  }, []);
 
   return (
     <main className="host-light mx-auto min-h-dvh max-w-4xl bg-ink-950 px-6 py-10">
       <div className="flex flex-wrap items-baseline justify-between gap-3">
-        <h1 className="text-lg font-light text-ink-100">
-          冷知識測驗
-          {event ? (
-            <span className="ml-3 text-sm text-ink-500">{event.name}</span>
-          ) : null}
-        </h1>
+        <h1 className="text-lg font-light text-ink-100">冷知識測驗</h1>
         <Link
-          href={`/host/${code}`}
+          href="/host"
           className="text-xs text-ink-500 underline-offset-4 hover:underline"
         >
           ← 回主控台
@@ -69,10 +60,16 @@ export function TriviaConsole({ code }: { readonly code: string }) {
         {!loaded ? (
           <p className="text-sm text-ink-400">載入中…</p>
         ) : error !== null ? (
-          <p className="text-sm text-alert-500">{error}</p>
-        ) : event !== null ? (
-          <TriviaPanel event={event} />
-        ) : null}
+          <p className="text-sm leading-relaxed text-alert-500">{error}</p>
+        ) : quiz === null ? null : !quiz.isMine ? (
+          <p className="text-sm leading-relaxed text-ink-400">
+            這份測驗是別人建立的，你看得到但改不動。
+            <br />
+            如果這是你自己的部署，請用當初第一次登入的那個帳號。
+          </p>
+        ) : (
+          <TriviaPanel quiz={quiz} />
+        )}
       </div>
     </main>
   );

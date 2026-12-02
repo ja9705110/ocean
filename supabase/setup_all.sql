@@ -7558,41 +7558,90 @@ grant execute on function public.set_quiz_phase(uuid, text) to authenticated;
 -- 來源：20261202090000_t1_trivia
 -- ############################################################
 
--- T1：線上冷知識測驗
+-- T1：線上冷知識測驗（獨立平台版）
 --
--- 任何人點連結就能玩：填一個暱稱、十題選擇題、答對又答得快分數越高，
--- 最後看排行榜，排行榜底下接一段週年回顧。
+-- 這是一個不依賴任何其他東西的測驗：沒有活動、沒有活動代碼、
+-- 不必報到。網址就是 /trivia，任何人點開、取個暱稱就能玩。
+--
+-- 「獨立」是這一版最重要的性質，而且是刻意的：
+-- 這份 SQL 在一個全新的、什麼都沒有的 Supabase 專案上可以直接跑完。
+-- 它只用到 auth.users（Supabase 內建）與 storage（Supabase 內建），
+-- 不碰 events、participants 或這個專案裡任何既有的資料表。
 --
 -- 為什麼不沿用既有的「海洋問答」：
 --
---   海洋問答是主持人驅動的——台上按下一題，全場同時作答，
---   分數算到桌，而且要先掃桌卡入座。它的節奏由台上那個人決定。
+--   海洋問答是主持人驅動的——台上按下一題、全場同時作答、分數算到桌，
+--   而且要先掃桌卡入座。它的節奏由台上那個人決定。
 --   冷知識測驗相反，每個人自己一題一題往下走，只要一個暱稱。
+--   兩者的生命週期完全不同，硬塞進同一組資料表，每一支函式都要多一個 if。
 --
---   兩者的生命週期完全不同。硬塞進同一組資料表，每一支函式都要
---   多一個 if，而那些 if 會散在三十幾個地方。分開寫反而少。
---
--- 三個安全上的決定，跟海洋問答同一套：
+-- 三個安全上的決定：
 --
 -- 1. trivia_questions 對匿名完全關閉。裡面有正解，開了等於公布答案。
---    題目一律透過函式送出，而且送出去的那一份不含 correct_index。
+--    題目一律透過函式送出，而送出去的那一份不含 correct_index。
 --
--- 2. 時間由伺服器算。題目送出的時刻記在資料庫，答案送回來時
---    用伺服器自己的時鐘相減——前端送來的時間戳一律不採信，
---    否則改一個數字就能宣稱自己零點零一秒答完。
+-- 2. 時間由伺服器算。題目送出的時刻記在資料庫，答案送回來時用伺服器
+--    自己的時鐘相減——前端送來的時間戳一律不採信，否則改一個數字
+--    就能宣稱自己零點零一秒答完。
 --
--- 3. trivia_runs 對匿名關閉。那裡面有 device_token，
---    開了就能把別人的作答紀錄撈光，也能冒用別人的場次。
---    排行榜只走函式，而函式只送暱稱與分數。
+-- 3. trivia_runs 對匿名關閉。那裡面有 device_token，開了就能把別人的
+--    作答紀錄撈光，也能冒用別人的場次。排行榜只走函式，而函式只送
+--    暱稱與分數。
 --
 -- 此檔可重複執行。
 
 -- ============================================================
--- 測驗的設定：標題、說明、背景音樂、結束後的週年回顧
+-- 測驗本身
 -- ============================================================
 
-alter table public.events
-  add column if not exists trivia_config jsonb not null default '{}'::jsonb;
+/*
+  一個測驗一列。
+
+  slug 是網址上的名字，預設只有 'main' 這一個——現在要的就是
+  「一個平台，大家都上去玩」。但留著這一欄，以後想同時辦第二份
+  測驗的時候不必改資料表。
+
+  owner_id 決定誰能編輯。第一個登入後台的人會自動成為擁有者
+  （ensure_trivia_quiz），之後就只有他改得動。
+*/
+create table if not exists public.trivia_quizzes (
+  id         uuid primary key default gen_random_uuid(),
+  slug       text not null default 'main',
+  owner_id   uuid not null references auth.users(id) on delete cascade,
+  title      text not null default '',
+  intro      text not null default '',
+  bgm_url    text not null default '',
+  is_open    boolean not null default true,
+  -- 排行榜底下的週年回顧。積木的形狀由前端定義，這裡只存著
+  ending     jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+
+  constraint trivia_quizzes_slug_shape
+    check (slug ~ '^[a-z0-9-]{1,40}$')
+);
+
+create unique index if not exists trivia_quizzes_slug_idx
+  on public.trivia_quizzes (slug);
+
+alter table public.trivia_quizzes enable row level security;
+
+/*
+  匿名讀得到。
+
+  這張表裡只有標題、說明、音樂網址與那段回顧——全部都是要給玩的人
+  看的東西，沒有一樣是秘密。開放直接讀可以讓開場少一次函式呼叫。
+  正解在另一張表，那一張對匿名完全關閉。
+*/
+drop policy if exists trivia_quizzes_public_read on public.trivia_quizzes;
+create policy trivia_quizzes_public_read on public.trivia_quizzes
+  for select to anon, authenticated
+  using (true);
+
+drop policy if exists trivia_quizzes_owner_write on public.trivia_quizzes;
+create policy trivia_quizzes_owner_write on public.trivia_quizzes
+  for update to authenticated
+  using (owner_id = auth.uid())
+  with check (owner_id = auth.uid());
 
 -- ============================================================
 -- 題目
@@ -7600,13 +7649,13 @@ alter table public.events
 
 create table if not exists public.trivia_questions (
   id            uuid primary key default gen_random_uuid(),
-  event_id      uuid not null references public.events(id) on delete cascade,
+  quiz_id       uuid not null references public.trivia_quizzes(id) on delete cascade,
   ordinal       int  not null,
   prompt        text not null,
   options       text[] not null,
   correct_index int  not null,
   -- 答完之後顯示的那段說明。冷知識的重點其實是這一段，
-  -- 不是答對答錯——所以它跟題目一樣是必填欄位的地位
+  -- 不是答對答錯——所以它跟題目一樣是第一級的欄位
   explanation   text not null default '',
   seconds       int  not null default 20,
   points        int  not null default 1000,
@@ -7625,20 +7674,20 @@ create table if not exists public.trivia_questions (
 );
 
 create unique index if not exists trivia_questions_order_idx
-  on public.trivia_questions (event_id, ordinal);
+  on public.trivia_questions (quiz_id, ordinal);
 
 alter table public.trivia_questions enable row level security;
 
 -- 匿名一律讀不到：這張表裡有正解
-drop policy if exists trivia_questions_host_all on public.trivia_questions;
-create policy trivia_questions_host_all on public.trivia_questions
+drop policy if exists trivia_questions_owner_all on public.trivia_questions;
+create policy trivia_questions_owner_all on public.trivia_questions
   for all to authenticated
-  using (exists (select 1 from public.events e
-                  where e.id = trivia_questions.event_id
-                    and e.host_id = auth.uid()))
-  with check (exists (select 1 from public.events e
-                       where e.id = trivia_questions.event_id
-                         and e.host_id = auth.uid()));
+  using (exists (select 1 from public.trivia_quizzes q
+                  where q.id = trivia_questions.quiz_id
+                    and q.owner_id = auth.uid()))
+  with check (exists (select 1 from public.trivia_quizzes q
+                       where q.id = trivia_questions.quiz_id
+                         and q.owner_id = auth.uid()));
 
 -- ============================================================
 -- 一次作答（一個人玩一輪）
@@ -7646,7 +7695,7 @@ create policy trivia_questions_host_all on public.trivia_questions
 
 create table if not exists public.trivia_runs (
   id            uuid primary key default gen_random_uuid(),
-  event_id      uuid not null references public.events(id) on delete cascade,
+  quiz_id       uuid not null references public.trivia_quizzes(id) on delete cascade,
   device_token  text not null,
   nickname      text not null,
   started_at    timestamptz not null default now(),
@@ -7665,21 +7714,21 @@ create table if not exists public.trivia_runs (
 );
 
 create index if not exists trivia_runs_board_idx
-  on public.trivia_runs (event_id, total_points desc, total_ms asc)
+  on public.trivia_runs (quiz_id, total_points desc, total_ms asc)
   where finished_at is not null;
 
 create index if not exists trivia_runs_device_idx
-  on public.trivia_runs (event_id, device_token);
+  on public.trivia_runs (quiz_id, device_token);
 
 alter table public.trivia_runs enable row level security;
 
 -- 匿名讀不到：有 device_token。排行榜走函式
-drop policy if exists trivia_runs_host_read on public.trivia_runs;
-create policy trivia_runs_host_read on public.trivia_runs
+drop policy if exists trivia_runs_owner_read on public.trivia_runs;
+create policy trivia_runs_owner_read on public.trivia_runs
   for select to authenticated
-  using (exists (select 1 from public.events e
-                  where e.id = trivia_runs.event_id
-                    and e.host_id = auth.uid()));
+  using (exists (select 1 from public.trivia_quizzes q
+                  where q.id = trivia_runs.quiz_id
+                    and q.owner_id = auth.uid()));
 
 -- ============================================================
 -- 每一題的作答
@@ -7705,13 +7754,104 @@ create table if not exists public.trivia_answers (
 
 alter table public.trivia_answers enable row level security;
 
-drop policy if exists trivia_answers_host_read on public.trivia_answers;
-create policy trivia_answers_host_read on public.trivia_answers
+drop policy if exists trivia_answers_owner_read on public.trivia_answers;
+create policy trivia_answers_owner_read on public.trivia_answers
   for select to authenticated
   using (exists (select 1 from public.trivia_runs r
-                  join public.events e on e.id = r.event_id
+                  join public.trivia_quizzes q on q.id = r.quiz_id
                  where r.id = trivia_answers.run_id
-                   and e.host_id = auth.uid()));
+                   and q.owner_id = auth.uid()));
+
+-- ============================================================
+-- 權限：誰讀得到哪一張表
+-- ============================================================
+
+/*
+  明確寫出來，不靠 Supabase 的預設權限。
+
+  Supabase 的新專案會對 public schema 設 default privileges，
+  讓 anon 自動拿到所有新資料表的 select。那個設計本身沒問題——
+  真正擋住的是 RLS，沒有 permissive policy 就一列也讀不到。
+
+  但「正解」這種東西不該只有一層防線。萬一哪天有人為了除錯
+  暫時放寬一條 policy，或是把 RLS 關掉一下忘了開回來，
+  整份答案就公開了。所以這裡把 anon 的權限直接收掉：
+  就算 RLS 出事，權限層還擋著。
+
+  trivia_quizzes 相反，要明確給——裡面只有標題、說明與那段回顧，
+  全部都是要給玩的人看的東西。開放直接讀可以讓開場少一次函式呼叫。
+*/
+grant select on public.trivia_quizzes to anon, authenticated;
+
+revoke all on public.trivia_questions from anon;
+revoke all on public.trivia_runs      from anon;
+revoke all on public.trivia_answers   from anon;
+
+-- 登入的人也只能透過上面那幾條 policy 看自己的測驗
+grant select, insert, update, delete on public.trivia_questions to authenticated;
+grant select on public.trivia_runs    to authenticated;
+grant select on public.trivia_answers to authenticated;
+
+-- ============================================================
+-- 素材（照片與背景音樂）
+-- ============================================================
+
+/*
+  測驗有自己的 bucket。
+
+  既有的 assets bucket 的政策是綁在 events 上的，而這份測驗不認識
+  events——在全新的專案上那張表根本不存在。與其讓兩套權限模型
+  互相牽扯，不如各自獨立。
+
+  音檔比圖片大得多，所以上限放到 10MB。
+*/
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'trivia',
+  'trivia',
+  true,
+  10485760,
+  array['image/png', 'image/jpeg', 'image/webp',
+        'audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/aac',
+        'audio/ogg', 'audio/wav', 'audio/x-m4a']
+)
+on conflict (id) do update
+  set public             = excluded.public,
+      file_size_limit    = excluded.file_size_limit,
+      allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists trivia_assets_write on storage.objects;
+drop policy if exists trivia_assets_update on storage.objects;
+drop policy if exists trivia_assets_delete on storage.objects;
+
+-- 只有測驗的擁有者能上傳到那份測驗的資料夾
+create policy trivia_assets_write on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id = 'trivia'
+    and array_length(storage.foldername(name), 1) = 1
+    and (storage.foldername(name))[1] in (
+      select q.id::text from public.trivia_quizzes q where q.owner_id = auth.uid()
+    )
+  );
+
+create policy trivia_assets_update on storage.objects
+  for update to authenticated
+  using (
+    bucket_id = 'trivia'
+    and (storage.foldername(name))[1] in (
+      select q.id::text from public.trivia_quizzes q where q.owner_id = auth.uid()
+    )
+  );
+
+create policy trivia_assets_delete on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id = 'trivia'
+    and (storage.foldername(name))[1] in (
+      select q.id::text from public.trivia_quizzes q where q.owner_id = auth.uid()
+    )
+  );
 
 -- ============================================================
 -- 計分
@@ -7731,7 +7871,7 @@ create policy trivia_answers_host_read on public.trivia_answers
 
   這一支要跟前端的 triviaPoints() 完全一致——畫面上那個
   「現在按值幾分」是前端自己跑的，兩邊不一樣的話，
-  寫 900 卻拿到 700，玩的人會覺得被坑。check:game 有一條在比對。
+  寫 900 卻拿到 700，玩的人會覺得被坑。
 */
 create or replace function public.trivia_award_points(
   p_base       int,
@@ -7764,9 +7904,6 @@ grant execute on function public.trivia_award_points(int, numeric, numeric, bool
   沒有寬限的話那一下會被算成超時、0 分，而玩的人明明看到
   自己在時間內按了。寬限內的遲到一律當成「壓線答對」（底分），
   超過就是真的沒答。
-
-  跟海洋問答的 quiz_answer_grace_ms 分開：那邊是全場同時作答，
-  這邊是各自一題一題走，情境不同，數字也不必綁在一起。
 */
 create or replace function public.trivia_grace_ms()
 returns int
@@ -7779,16 +7916,116 @@ revoke execute on function public.trivia_grace_ms() from public;
 grant execute on function public.trivia_grace_ms() to anon, authenticated;
 
 -- ============================================================
+-- 建立／取得這份測驗（主持人）
+-- ============================================================
+
+/*
+  第一個登入後台的人成為擁有者。
+
+  這是一個私人部署的平台，不是公開註冊的服務，所以「先到先得」
+  是夠用的——而且它只發生一次：之後 slug 已經被佔走，
+  別人進後台只會看到「這份測驗不是你的」。
+
+  已經有擁有者的時候，這一支不會改任何東西，只是把它查回來。
+*/
+drop function if exists public.ensure_trivia_quiz(text);
+
+create or replace function public.ensure_trivia_quiz(p_slug text default 'main')
+returns table (
+  id       uuid,
+  slug     text,
+  is_mine  boolean,
+  title    text,
+  intro    text,
+  bgm_url  text,
+  is_open  boolean,
+  ending   jsonb
+)
+language plpgsql
+volatile
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_slug text := lower(btrim(coalesce(p_slug, 'main')));
+  v_quiz public.trivia_quizzes;
+begin
+  if auth.uid() is null then
+    raise exception 'NOT_SIGNED_IN';
+  end if;
+
+  if v_slug !~ '^[a-z0-9-]{1,40}$' then
+    raise exception 'BAD_SLUG';
+  end if;
+
+  select * into v_quiz from public.trivia_quizzes q where q.slug = v_slug;
+
+  if v_quiz.id is null then
+    insert into public.trivia_quizzes (slug, owner_id)
+    values (v_slug, auth.uid())
+    returning * into v_quiz;
+  end if;
+
+  return query
+  select v_quiz.id, v_quiz.slug, v_quiz.owner_id = auth.uid(),
+         v_quiz.title, v_quiz.intro, v_quiz.bgm_url, v_quiz.is_open,
+         v_quiz.ending;
+end;
+$$;
+
+revoke execute on function public.ensure_trivia_quiz(text) from public;
+grant execute on function public.ensure_trivia_quiz(text) to authenticated;
+
+drop function if exists public.save_trivia_quiz(uuid, text, text, text, boolean, jsonb);
+
+create or replace function public.save_trivia_quiz(
+  p_quiz_id uuid,
+  p_title   text,
+  p_intro   text,
+  p_bgm_url text,
+  p_is_open boolean,
+  p_ending  jsonb
+)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  update public.trivia_quizzes q
+     set title   = left(btrim(coalesce(p_title, '')), 30),
+         intro   = left(btrim(coalesce(p_intro, '')), 200),
+         -- 這個網址會直接進 <audio src>，只收 http(s)
+         bgm_url = case when coalesce(p_bgm_url, '') ~* '^https?://'
+                        then p_bgm_url else '' end,
+         is_open = coalesce(p_is_open, true),
+         ending  = coalesce(p_ending, '{}'::jsonb)
+   where q.id = p_quiz_id and q.owner_id = auth.uid();
+
+  if not found then
+    raise exception 'NOT_QUIZ_OWNER';
+  end if;
+end;
+$$;
+
+revoke execute on function public.save_trivia_quiz(uuid, text, text, text, boolean, jsonb) from public;
+grant execute on function public.save_trivia_quiz(uuid, text, text, text, boolean, jsonb) to authenticated;
+
+-- ============================================================
 -- 開場：這場測驗長什麼樣子
 -- ============================================================
 
 drop function if exists public.get_trivia_intro(text);
 
-create or replace function public.get_trivia_intro(p_code text)
+create or replace function public.get_trivia_intro(p_slug text default 'main')
 returns table (
-  event_id       uuid,
-  event_name     text,
-  config         jsonb,
+  quiz_id        uuid,
+  title          text,
+  intro          text,
+  bgm_url        text,
+  is_open        boolean,
+  ending         jsonb,
   question_total int,
   player_count   int
 )
@@ -7798,16 +8035,14 @@ security definer
 set search_path = public, pg_temp
 as $$
   select
-    e.id,
-    e.name,
-    coalesce(e.trivia_config, '{}'::jsonb),
-    (select count(*)::int from public.trivia_questions q where q.event_id = e.id),
+    q.id, q.title, q.intro, q.bgm_url, q.is_open, q.ending,
+    (select count(*)::int from public.trivia_questions t where t.quiz_id = q.id),
     -- 玩過的人數。開場寫「已經有 N 個人玩過」比空蕩蕩的畫面好
     (select count(distinct r.device_token)::int
        from public.trivia_runs r
-      where r.event_id = e.id and r.finished_at is not null)
-  from public.events e
-  where upper(e.code) = upper(btrim(p_code));
+      where r.quiz_id = q.id and r.finished_at is not null)
+  from public.trivia_quizzes q
+  where q.slug = lower(btrim(coalesce(p_slug, 'main')));
 $$;
 
 revoke execute on function public.get_trivia_intro(text) from public;
@@ -7820,7 +8055,7 @@ grant execute on function public.get_trivia_intro(text) to anon, authenticated;
 drop function if exists public.start_trivia_run(text, text, text);
 
 create or replace function public.start_trivia_run(
-  p_code         text,
+  p_slug         text,
   p_device_token text,
   p_nickname     text
 )
@@ -7831,24 +8066,24 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  v_event public.events;
+  v_quiz  public.trivia_quizzes;
   v_total int;
   v_nick  text;
   v_run   uuid;
 begin
-  select * into v_event from public.events e
-   where upper(e.code) = upper(btrim(p_code));
+  select * into v_quiz from public.trivia_quizzes q
+   where q.slug = lower(btrim(coalesce(p_slug, 'main')));
 
-  if v_event.id is null then
-    raise exception 'EVENT_NOT_FOUND';
+  if v_quiz.id is null then
+    raise exception 'QUIZ_NOT_FOUND';
   end if;
 
-  if coalesce(v_event.trivia_config->>'isOpen', 'true') = 'false' then
+  if not v_quiz.is_open then
     raise exception 'TRIVIA_CLOSED';
   end if;
 
   select count(*)::int into v_total
-    from public.trivia_questions q where q.event_id = v_event.id;
+    from public.trivia_questions t where t.quiz_id = v_quiz.id;
 
   if v_total = 0 then
     raise exception 'NO_QUESTIONS';
@@ -7867,11 +8102,11 @@ begin
   /*
     每次開始都是新的一輪，不覆蓋舊的。
 
-    重玩是允許的——這是給大家玩的，不是考試。排行榜只取
-    每台裝置最好的那一輪，所以重玩不會洗榜，只會把自己往上推。
+    重玩是允許的——這是給大家玩的，不是考試。排行榜只取每台裝置
+    最好的那一輪，所以重玩不會洗榜，只會把自己往上推。
   */
-  insert into public.trivia_runs (event_id, device_token, nickname)
-  values (v_event.id, btrim(p_device_token), v_nick)
+  insert into public.trivia_runs (quiz_id, device_token, nickname)
+  values (v_quiz.id, btrim(p_device_token), v_nick)
   returning id into v_run;
 
   return query select v_run, v_total;
@@ -7920,7 +8155,7 @@ begin
   end if;
 
   select count(*)::int into v_total
-    from public.trivia_questions q where q.event_id = v_run.event_id;
+    from public.trivia_questions t where t.quiz_id = v_run.quiz_id;
 
   -- 答過幾題就輪到第幾＋1 題
   select count(*)::int + 1 into v_next
@@ -7934,8 +8169,8 @@ begin
     return;
   end if;
 
-  select * into v_q from public.trivia_questions q
-   where q.event_id = v_run.event_id and q.ordinal = v_next;
+  select * into v_q from public.trivia_questions t
+   where t.quiz_id = v_run.quiz_id and t.ordinal = v_next;
 
   if v_q.id is null then
     raise exception 'QUESTION_MISSING';
@@ -8020,8 +8255,8 @@ begin
     raise exception 'NO_QUESTION_SERVED';
   end if;
 
-  select * into v_q from public.trivia_questions q
-   where q.event_id = v_run.event_id and q.ordinal = v_run.served_ordinal;
+  select * into v_q from public.trivia_questions t
+   where t.quiz_id = v_run.quiz_id and t.ordinal = v_run.served_ordinal;
 
   if v_q.id is null then
     raise exception 'QUESTION_MISSING';
@@ -8039,7 +8274,7 @@ begin
 
   if v_existing.id is not null then
     select count(*)::int into v_total
-      from public.trivia_questions q where q.event_id = v_run.event_id;
+      from public.trivia_questions t where t.quiz_id = v_run.quiz_id;
     return query
     select v_existing.is_correct, v_q.correct_index, v_existing.points,
            v_q.explanation, v_run.total_points, v_existing.ordinal >= v_total;
@@ -8071,7 +8306,7 @@ begin
      least(greatest(v_elapsed, 0), 2147483647)::int, v_points);
 
   select count(*)::int into v_total
-    from public.trivia_questions q where q.event_id = v_run.event_id;
+    from public.trivia_questions t where t.quiz_id = v_run.quiz_id;
 
   /*
     一定要用別名把右邊那幾個欄位指明白。
@@ -8114,7 +8349,7 @@ grant execute on function public.submit_trivia_answer(uuid, text, int) to anon, 
 drop function if exists public.trivia_leaderboard(text, int, text);
 
 create or replace function public.trivia_leaderboard(
-  p_code         text,
+  p_slug         text default 'main',
   p_limit        int default 20,
   p_device_token text default null
 )
@@ -8135,8 +8370,8 @@ as $$
     select distinct on (r.device_token)
            r.device_token, r.nickname, r.total_points, r.correct_count, r.total_ms
       from public.trivia_runs r
-      join public.events e on e.id = r.event_id
-     where upper(e.code) = upper(btrim(p_code))
+      join public.trivia_quizzes q on q.id = r.quiz_id
+     where q.slug = lower(btrim(coalesce(p_slug, 'main')))
        and r.finished_at is not null
      order by r.device_token, r.total_points desc, r.total_ms asc
   )
@@ -8168,12 +8403,12 @@ create or replace function public.trivia_my_standing(
   p_device_token text
 )
 returns table (
-  rank         int,
-  player_count int,
-  total_points int,
+  rank          int,
+  player_count  int,
+  total_points  int,
   correct_count int,
-  total_ms     bigint,
-  nickname     text
+  total_ms      bigint,
+  nickname      text
 )
 language sql
 stable
@@ -8188,7 +8423,7 @@ as $$
     select distinct on (r.device_token)
            r.device_token, r.total_points, r.total_ms
       from public.trivia_runs r
-     where r.event_id = (select event_id from me)
+     where r.quiz_id = (select m.quiz_id from me m)
        and r.finished_at is not null
      order by r.device_token, r.total_points desc, r.total_ms asc
   )
@@ -8214,7 +8449,7 @@ grant execute on function public.trivia_my_standing(uuid, text) to anon, authent
 
 drop function if exists public.list_trivia_questions(uuid);
 
-create or replace function public.list_trivia_questions(p_event_id uuid)
+create or replace function public.list_trivia_questions(p_quiz_id uuid)
 returns table (
   id            uuid,
   ordinal       int,
@@ -8231,15 +8466,15 @@ stable
 security definer
 set search_path = public, pg_temp
 as $$
-  select q.id, q.ordinal, q.prompt, q.options, q.correct_index,
-         q.explanation, q.seconds, q.points,
+  select t.id, t.ordinal, t.prompt, t.options, t.correct_index,
+         t.explanation, t.seconds, t.points,
          (select count(*)::int from public.trivia_answers a
-           where a.question_id = q.id)
-    from public.trivia_questions q
-   where q.event_id = p_event_id
-     and exists (select 1 from public.events e
-                  where e.id = p_event_id and e.host_id = auth.uid())
-   order by q.ordinal;
+           where a.question_id = t.id)
+    from public.trivia_questions t
+   where t.quiz_id = p_quiz_id
+     and exists (select 1 from public.trivia_quizzes q
+                  where q.id = p_quiz_id and q.owner_id = auth.uid())
+   order by t.ordinal;
 $$;
 
 revoke execute on function public.list_trivia_questions(uuid) from public;
@@ -8248,7 +8483,7 @@ grant execute on function public.list_trivia_questions(uuid) to authenticated;
 drop function if exists public.upsert_trivia_question(uuid, uuid, text, text[], int, text, int, int);
 
 create or replace function public.upsert_trivia_question(
-  p_event_id      uuid,
+  p_quiz_id       uuid,
   p_question_id   uuid,
   p_prompt        text,
   p_options       text[],
@@ -8267,9 +8502,9 @@ declare
   v_id   uuid;
   v_next int;
 begin
-  if not exists (select 1 from public.events e
-                  where e.id = p_event_id and e.host_id = auth.uid()) then
-    raise exception 'NOT_EVENT_HOST';
+  if not exists (select 1 from public.trivia_quizzes q
+                  where q.id = p_quiz_id and q.owner_id = auth.uid()) then
+    raise exception 'NOT_QUIZ_OWNER';
   end if;
 
   if array_length(p_options, 1) is distinct from 4 then
@@ -8277,25 +8512,25 @@ begin
   end if;
 
   if p_question_id is null then
-    select coalesce(max(q.ordinal), 0) + 1 into v_next
-      from public.trivia_questions q where q.event_id = p_event_id;
+    select coalesce(max(t.ordinal), 0) + 1 into v_next
+      from public.trivia_questions t where t.quiz_id = p_quiz_id;
 
     insert into public.trivia_questions
-      (event_id, ordinal, prompt, options, correct_index, explanation, seconds, points)
+      (quiz_id, ordinal, prompt, options, correct_index, explanation, seconds, points)
     values
-      (p_event_id, v_next, btrim(p_prompt), p_options, p_correct_index,
+      (p_quiz_id, v_next, btrim(p_prompt), p_options, p_correct_index,
        coalesce(btrim(p_explanation), ''), p_seconds, p_points)
     returning id into v_id;
   else
-    update public.trivia_questions q
+    update public.trivia_questions t
        set prompt        = btrim(p_prompt),
            options       = p_options,
            correct_index = p_correct_index,
            explanation   = coalesce(btrim(p_explanation), ''),
            seconds       = p_seconds,
            points        = p_points
-     where q.id = p_question_id and q.event_id = p_event_id
-    returning q.id into v_id;
+     where t.id = p_question_id and t.quiz_id = p_quiz_id
+    returning t.id into v_id;
 
     if v_id is null then
       raise exception 'QUESTION_NOT_FOUND';
@@ -8319,18 +8554,18 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  v_event uuid;
+  v_quiz uuid;
 begin
-  select q.event_id into v_event from public.trivia_questions q
-   where q.id = p_question_id
-     and exists (select 1 from public.events e
-                  where e.id = q.event_id and e.host_id = auth.uid());
+  select t.quiz_id into v_quiz from public.trivia_questions t
+   where t.id = p_question_id
+     and exists (select 1 from public.trivia_quizzes q
+                  where q.id = t.quiz_id and q.owner_id = auth.uid());
 
-  if v_event is null then
-    raise exception 'NOT_EVENT_HOST';
+  if v_quiz is null then
+    raise exception 'NOT_QUIZ_OWNER';
   end if;
 
-  delete from public.trivia_questions q where q.id = p_question_id;
+  delete from public.trivia_questions t where t.id = p_question_id;
 
   /*
     題號要補起來，否則第 3 題被刪掉之後出題會跳號然後卡住
@@ -8341,20 +8576,19 @@ begin
     一次 UPDATE 做不到——唯一索引是逐列檢查的，而 PostgreSQL
     不保證更新哪一列在先。剩下 2、3 兩題要變成 1、2 時，
     如果 3→2 先發生，那一刻 2 還沒讓出來，直接撞上唯一索引。
-    負數區不可能跟正數撞，所以中繼一下最省事。
   */
   with ordered as (
-    select q.id, row_number() over (order by q.ordinal) as rn
-      from public.trivia_questions q where q.event_id = v_event
+    select t.id, row_number() over (order by t.ordinal) as rn
+      from public.trivia_questions t where t.quiz_id = v_quiz
   )
-  update public.trivia_questions q
+  update public.trivia_questions t
      set ordinal = -o.rn
     from ordered o
-   where q.id = o.id;
+   where t.id = o.id;
 
-  update public.trivia_questions q
-     set ordinal = -q.ordinal
-   where q.event_id = v_event and q.ordinal < 0;
+  update public.trivia_questions t
+     set ordinal = -t.ordinal
+   where t.quiz_id = v_quiz and t.ordinal < 0;
 end;
 $$;
 
@@ -8374,25 +8608,25 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  v_event uuid;
+  v_quiz  uuid;
   v_from  int;
   v_to    int;
   v_other uuid;
 begin
-  select q.event_id, q.ordinal into v_event, v_from
-    from public.trivia_questions q
-   where q.id = p_question_id
-     and exists (select 1 from public.events e
-                  where e.id = q.event_id and e.host_id = auth.uid());
+  select t.quiz_id, t.ordinal into v_quiz, v_from
+    from public.trivia_questions t
+   where t.id = p_question_id
+     and exists (select 1 from public.trivia_quizzes q
+                  where q.id = t.quiz_id and q.owner_id = auth.uid());
 
-  if v_event is null then
-    raise exception 'NOT_EVENT_HOST';
+  if v_quiz is null then
+    raise exception 'NOT_QUIZ_OWNER';
   end if;
 
   v_to := v_from + case when p_direction < 0 then -1 else 1 end;
 
-  select q.id into v_other from public.trivia_questions q
-   where q.event_id = v_event and q.ordinal = v_to;
+  select t.id into v_other from public.trivia_questions t
+   where t.quiz_id = v_quiz and t.ordinal = v_to;
 
   -- 已經在頭或尾就什麼都不做，不要報錯
   if v_other is null then
@@ -8413,13 +8647,13 @@ grant execute on function public.move_trivia_question(uuid, int) to authenticate
   清掉所有作答紀錄。
 
   測試時自己玩了幾輪，正式開放前要清乾淨。
-  跟刪活動一樣要打名稱確認——排行榜清掉就回不來了。
+  要打測驗的標題確認——排行榜清掉就回不來了。
 */
 drop function if exists public.reset_trivia_runs(uuid, text);
 
 create or replace function public.reset_trivia_runs(
-  p_event_id uuid,
-  p_confirm  text
+  p_quiz_id uuid,
+  p_confirm text
 )
 returns int
 language plpgsql
@@ -8428,21 +8662,26 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  v_name    text;
+  v_title   text;
   v_deleted int;
 begin
-  select e.name into v_name from public.events e
-   where e.id = p_event_id and e.host_id = auth.uid();
+  select q.title into v_title from public.trivia_quizzes q
+   where q.id = p_quiz_id and q.owner_id = auth.uid();
 
-  if v_name is null then
-    raise exception 'NOT_EVENT_HOST';
+  if not found then
+    raise exception 'NOT_QUIZ_OWNER';
   end if;
 
-  if btrim(coalesce(p_confirm, '')) is distinct from btrim(v_name) then
+  -- 標題還沒取名字的時候用 slug 當確認字串，否則要打一個空字串
+  if coalesce(btrim(v_title), '') = '' then
+    select q.slug into v_title from public.trivia_quizzes q where q.id = p_quiz_id;
+  end if;
+
+  if btrim(coalesce(p_confirm, '')) is distinct from btrim(v_title) then
     raise exception 'NAME_MISMATCH';
   end if;
 
-  delete from public.trivia_runs r where r.event_id = p_event_id;
+  delete from public.trivia_runs r where r.quiz_id = p_quiz_id;
   get diagnostics v_deleted = row_count;
   return v_deleted;
 end;

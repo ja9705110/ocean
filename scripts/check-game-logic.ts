@@ -50,7 +50,7 @@ import {
   TRIVIA_FLOOR_RATIO, triviaPoints,
 } from "../src/lib/trivia/types.ts";
 import {
-  endingIsEmpty, parseTriviaConfig, toTriviaConfigJson, videoEmbedUrl,
+  endingIsEmpty, parseTriviaConfig, toEndingJson, videoEmbedUrl,
 } from "../src/lib/trivia/ending.ts";
 import { createEntrySpacer } from "../src/lib/stage/entrySpacing.ts";
 import {
@@ -1855,7 +1855,12 @@ console.log("\n週年回顧的內容（T1）");
     parseTriviaConfig({ ending: { blocks: [{ kind: "script", title: "x" }] } })
       .ending.blocks[0]?.kind === "text");
 
-  // 存回去再讀出來要一模一樣，否則後台按了等於沒按
+  /*
+    存回去再讀出來要一模一樣，否則後台按了等於沒按。
+
+    走的是實際那條路：設定 → 送進資料庫的形狀 → 讀回來再解析。
+    漏掉一個欄位這一條就會紅。
+  */
   ok("存檔再讀回來不失真", (() => {
     const original = parseTriviaConfig({
       title: "社工師公會冷知識",
@@ -1870,8 +1875,20 @@ console.log("\n週年回顧的內容（T1）");
         ],
       },
     });
-    return JSON.stringify(parseTriviaConfig(toTriviaConfigJson(original))) ===
-           JSON.stringify(original);
+    const roundTripped = parseTriviaConfig({
+      title: original.title,
+      intro: original.intro,
+      bgmUrl: original.bgmUrl,
+      isOpen: original.isOpen,
+      ending: toEndingJson(original.ending),
+    });
+    return JSON.stringify(roundTripped) === JSON.stringify(original);
+  })());
+  ok("週年回顧的每一個欄位都有被寫出去", (() => {
+    const block = { kind: "video" as const, title: "標", body: "說明", url: "https://x.test/a" };
+    const written = toEndingJson({ title: "大標", intro: "引言", blocks: [block] });
+    const out = (written.blocks as Record<string, unknown>[])[0] ?? {};
+    return Object.keys(block).every((key) => key in out);
   })());
 }
 

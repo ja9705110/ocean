@@ -74,6 +74,23 @@ export async function listMyEvents(): Promise<HostEvent[]> {
   const { data, error } = await supabase.rpc("list_my_events");
 
   if (error) {
+    /*
+      這個站上有兩套各自獨立的東西:活動平台與線上冷知識測驗。
+      只裝測驗、沒裝活動平台是正常的用法——但那樣進到這一頁,
+      PostgREST 只會回「在模式快取中找不到函式 list_my_events」,
+      完全看不出來該往哪裡去。直接把路指出來。
+    */
+    if (
+      error.message.includes("list_my_events") ||
+      error.message.includes("schema cache") ||
+      error.message.includes("Could not find the function")
+    ) {
+      throw new Error(
+        "這個資料庫沒有安裝活動平台,所以這一頁是空的。" +
+          "如果你要找的是線上冷知識測驗,它的後台在 /host/trivia。" +
+          "真的要用活動平台的話,請先執行 setup_all.sql。",
+      );
+    }
     throw new Error(error.message);
   }
   return ((data ?? []) as EventRow[]).map(toHostEvent);

@@ -48,11 +48,17 @@ export function TriviaConsole() {
     <main className="host-light mx-auto min-h-dvh max-w-4xl bg-ink-950 px-6 py-10">
       <div className="flex flex-wrap items-baseline justify-between gap-3">
         <h1 className="text-lg font-light text-ink-100">冷知識測驗</h1>
+        {/*
+          不連回 /host:那一頁是活動平台的主控台,而測驗可以裝在一個
+          只有測驗的資料庫上——那時候 /host 會因為找不到 list_my_events
+          而整頁報錯。連到玩家畫面才是這裡真正會想去的地方。
+        */}
         <Link
-          href="/host"
+          href="/trivia"
+          target="_blank"
           className="text-xs text-ink-500 underline-offset-4 hover:underline"
         >
-          ← 回主控台
+          開啟玩家畫面 →
         </Link>
       </div>
 

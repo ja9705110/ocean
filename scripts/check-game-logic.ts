@@ -46,6 +46,12 @@ import {
   MIN_BOX_FRACTION, anchoredBox, fitAspect, movedBox,
 } from "../src/lib/cookie/crop.ts";
 import { buildZip, crc32, safeFileName } from "../src/lib/zip.ts";
+import {
+  TRIVIA_FLOOR_RATIO, triviaPoints,
+} from "../src/lib/trivia/types.ts";
+import {
+  endingIsEmpty, parseTriviaConfig, toTriviaConfigJson, videoEmbedUrl,
+} from "../src/lib/trivia/ending.ts";
 import { createEntrySpacer } from "../src/lib/stage/entrySpacing.ts";
 import {
   PODIUM_MAX, PODIUM_REVEAL_STEP_MS, podiumHeightRatio, podiumMedal,
@@ -1778,6 +1784,137 @@ console.log("\n進場不要疊在一起（C39）");
   ok(`沒挑的話最差只有 ${worstWithout.toFixed(0)} 像素`,
     worstWithout < worstWith);
   ok("有挑比沒挑好（這就是黏在一起的原因）", worstWith > worstWithout);
+}
+
+console.log("\n冷知識測驗的計分（T1）");
+{
+  // 答對又答得快分數越高。這幾個數字要跟資料庫的 trivia_award_points 一樣
+  ok("一按就答對拿滿分", triviaPoints(1000, 0, 20000, true) === 1000);
+  ok("用掉一半時間拿 700", triviaPoints(1000, 10000, 20000, true) === 700);
+  ok("壓線答對拿底分 400", triviaPoints(1000, 20000, 20000, true) === 400);
+  ok("超時一秒就 0 分", triviaPoints(1000, 20001, 20000, true) === 0);
+  ok("答錯不管多快都 0 分", triviaPoints(1000, 0, 20000, false) === 0);
+  ok("沒有時間限制時不給分（避免除以零）",
+    triviaPoints(1000, 0, 0, true) === 0);
+  ok("時間倒退（手機時鐘跑掉）也不會超過滿分",
+    triviaPoints(1000, -5000, 20000, true) === 1000);
+
+  // 單調遞減：越慢分數一定不會變高，不然就會有人故意拖
+  ok("越慢分數一定不會更高", (() => {
+    let previous = Number.POSITIVE_INFINITY;
+    for (let ms = 0; ms <= 20000; ms += 250) {
+      const points = triviaPoints(1000, ms, 20000, true);
+      if (points > previous) return false;
+      previous = points;
+    }
+    return true;
+  })());
+
+  // 底分比例要夠高也不能太高：差得出來，也追得回來
+  ok(`最慢與最快差 ${(1 / TRIVIA_FLOOR_RATIO).toFixed(1)} 倍`,
+    TRIVIA_FLOOR_RATIO >= 0.3 && TRIVIA_FLOOR_RATIO <= 0.5);
+  ok("滿分不同的題目照樣按比例給",
+    triviaPoints(500, 10000, 20000, true) === 350);
+}
+
+console.log("\n週年回顧的內容（T1）");
+{
+  ok("什麼都沒設定時是空的", endingIsEmpty(parseTriviaConfig(null).ending));
+  ok("壞資料不會讓整份設定爆掉",
+    parseTriviaConfig("亂打的").title === "" &&
+    parseTriviaConfig(42).ending.blocks.length === 0);
+  ok("沒設定過預設是開著的（建好題目卻發連結出去是一片關閉畫面最糟）",
+    parseTriviaConfig({}).isOpen === true);
+  ok("明確關掉才算關", parseTriviaConfig({ isOpen: false }).isOpen === false);
+
+  /*
+    網址會直接進 <img src> 與 <a href>，
+    javascript: 跟 data: 一定要擋掉。
+  */
+  for (const bad of [
+    "javascript:alert(1)",
+    "data:text/html;base64,PHNjcmlwdD4=",
+    "//evil.example.com",
+    "ftp://example.com/a.png",
+  ]) {
+    ok(`擋掉 ${bad.slice(0, 24)}`,
+      parseTriviaConfig({ bgmUrl: bad }).bgmUrl === "");
+  }
+  ok("http(s) 放行",
+    parseTriviaConfig({ bgmUrl: "https://example.com/a.mp3" }).bgmUrl ===
+      "https://example.com/a.mp3");
+
+  ok("空白的積木會被丟掉，不佔位", (() => {
+    const config = parseTriviaConfig({
+      ending: { blocks: [{ kind: "text", title: "", body: "", url: "" },
+                         { kind: "text", title: "有內容", body: "x", url: "" }] },
+    });
+    return config.ending.blocks.length === 1;
+  })());
+  ok("認不得的種類一律當成文字",
+    parseTriviaConfig({ ending: { blocks: [{ kind: "script", title: "x" }] } })
+      .ending.blocks[0]?.kind === "text");
+
+  // 存回去再讀出來要一模一樣，否則後台按了等於沒按
+  ok("存檔再讀回來不失真", (() => {
+    const original = parseTriviaConfig({
+      title: "社工師公會冷知識",
+      intro: "十題",
+      bgmUrl: "https://example.com/a.mp3",
+      isOpen: false,
+      ending: {
+        title: "關於這二十五年", intro: "引言",
+        blocks: [
+          { kind: "text", title: "標", body: "內文", url: "" },
+          { kind: "video", title: "影片", body: "", url: "https://youtu.be/abcdefghijk" },
+        ],
+      },
+    });
+    return JSON.stringify(parseTriviaConfig(toTriviaConfigJson(original))) ===
+           JSON.stringify(original);
+  })());
+}
+
+console.log("\n影片網址（T1）");
+{
+  /*
+    這一段是安全檢查，不只是方便性。
+
+    認出來的網址會被塞進 iframe 的 src。只要放行一個不該放行的，
+    後台的任何一個人就能把任意網頁嵌進所有玩家的畫面裡。
+    所以只認白名單的網域，而且只取出影片編號重組網址，
+    絕不把使用者貼的字串原封不動帶過去。
+  */
+  const YT = "https://www.youtube-nocookie.com/embed/4IZsnBcf2no";
+  for (const [input, expected] of [
+    ["https://youtu.be/4IZsnBcf2no?si=XNJmE_FgQnSHrqC3", YT],
+    ["https://www.youtube.com/watch?v=4IZsnBcf2no&t=30s", YT],
+    ["https://youtube.com/embed/4IZsnBcf2no", YT],
+    ["https://www.youtube.com/shorts/4IZsnBcf2no", YT],
+    ["https://m.youtube.com/watch?v=4IZsnBcf2no", YT],
+    ["https://vimeo.com/123456789", "https://player.vimeo.com/video/123456789"],
+  ] as const) {
+    ok(`認得 ${input.slice(0, 38)}`, videoEmbedUrl(input) === expected);
+  }
+
+  for (const bad of [
+    "https://evil.example.com/embed/x",
+    "javascript:alert(1)",
+    "https://www.youtube.com/watch?v=../../etc/passwd",
+    "https://www.youtube.com/watch?v=\"></iframe><script>",
+    "https://youtu.be/",
+    "不是網址",
+    "https://vimeo.com/not-a-number",
+  ]) {
+    ok(`不認 ${bad.slice(0, 32)}`, videoEmbedUrl(bad) === null);
+  }
+
+  ok("嵌入的網址一定是我們自己組出來的白名單網域", (() => {
+    const out = videoEmbedUrl("https://youtu.be/4IZsnBcf2no");
+    return out !== null &&
+      (out.startsWith("https://www.youtube-nocookie.com/embed/") ||
+       out.startsWith("https://player.vimeo.com/video/"));
+  })());
 }
 
 console.log(failed === 0 ? "\n全部通過" : `\n有 ${failed} 項失敗`);

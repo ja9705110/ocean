@@ -368,6 +368,97 @@ left join information_schema.columns c
 order by 狀態, 欄位;
 """
 
+TRIVIA_HEADER = """-- ============================================================
+-- 線上冷知識測驗：只安裝測驗需要的部分
+-- ============================================================
+--
+-- 什麼時候用這一份：資料庫已經跑過 setup_all.sql，只是要補上測驗。
+--
+-- 前提：events 這張表已經存在。還沒有的話請先跑 setup_all.sql。
+--
+-- 使用方式：
+--   1. Supabase → SQL Editor → 開新查詢
+--   2. 整份貼上，按 Ctrl/Cmd + A 全選
+--   3. 按 Run
+--   4. 看最下方的驗證結果
+--
+-- 為什麼要全選：SQL Editor 在腳本很長時，若只把游標放在某一段，
+-- 按 Run 可能只執行游標所在的那一段，造成「跑了卻沒生效」。
+--
+-- ============================================================
+
+"""
+
+TRIVIA_FOOTER = """
+
+-- ============================================================
+-- 重載 PostgREST 結構快取
+-- ============================================================
+notify pgrst, 'reload schema';
+select pg_notify('pgrst', 'reload schema');
+
+-- ============================================================
+-- 驗證：函式在不在，以及前端的身分有沒有權限呼叫
+-- ============================================================
+-- 「缺少」代表這份腳本沒跑完。
+-- 「沒有權限」代表建立了但 grant 沒生效，PostgREST 一樣會說找不到。
+with expected(fn, who) as (
+  values
+    ('get_trivia_intro',       'anon'),
+    ('start_trivia_run',       'anon'),
+    ('trivia_next_question',   'anon'),
+    ('submit_trivia_answer',   'anon'),
+    ('trivia_leaderboard',     'anon'),
+    ('trivia_my_standing',     'anon'),
+    ('trivia_award_points',    'anon'),
+    ('list_trivia_questions',  'authenticated'),
+    ('upsert_trivia_question', 'authenticated'),
+    ('delete_trivia_question', 'authenticated'),
+    ('move_trivia_question',   'authenticated'),
+    ('reset_trivia_runs',      'authenticated')
+)
+select
+  e.fn as 函式名稱,
+  case
+    when p.oid is null then '缺少'
+    when not has_function_privilege(e.who, p.oid, 'execute') then '沒有權限'
+    else '已建立'
+  end as 狀態
+from expected e
+left join pg_proc p
+       on p.proname = e.fn and p.pronamespace = 'public'::regnamespace
+order by 狀態, e.fn;
+
+-- 資料表
+with expected(obj) as (
+  values ('trivia_questions'), ('trivia_runs'), ('trivia_answers')
+)
+select
+  e.obj as 資料表,
+  case when c.oid is null then '缺少' else '已建立' end as 狀態
+from expected e
+left join pg_class c
+       on c.relname = e.obj
+      and c.relnamespace = 'public'::regnamespace
+      and c.relkind = 'r'
+order by 狀態, e.obj;
+
+-- 匿名不能直接讀題目（裡面有正解）與作答紀錄（裡面有 device_token）
+select
+  case when has_table_privilege('anon', 'public.trivia_questions', 'select')
+       then '危險：匿名讀得到題目' else '正常：匿名讀不到題目' end as 題目,
+  case when has_table_privilege('anon', 'public.trivia_runs', 'select')
+       then '危險：匿名讀得到作答紀錄' else '正常：匿名讀不到作答紀錄' end as 作答紀錄;
+
+-- 計分（答對才有分，越快越高）
+select
+  public.trivia_award_points(1000, 0, 20000, true)     as "一按就答對",
+  public.trivia_award_points(1000, 10000, 20000, true) as "用掉一半",
+  public.trivia_award_points(1000, 20000, 20000, true) as "壓線答對",
+  public.trivia_award_points(1000, 20001, 20000, true) as "超時",
+  public.trivia_award_points(1000, 0, 20000, false)    as "答錯";
+"""
+
 build(FILES, HEADER, FOOTER, "supabase/setup_all.sql")
 build(
     [f for f in FILES if re.search(r"_q\d+_", f)],
@@ -380,5 +471,11 @@ build(
     CHECKIN_HEADER,
     CHECKIN_FOOTER,
     "supabase/setup_checkin.sql",
+)
+build(
+    [f for f in FILES if re.search(r"_t\d+_", f)],
+    TRIVIA_HEADER,
+    TRIVIA_FOOTER,
+    "supabase/setup_trivia.sql",
 )
 

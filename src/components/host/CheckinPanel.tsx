@@ -313,6 +313,16 @@ export function CheckinPanel({ event, onChanged }: CheckinPanelProps) {
           >
             開啟餅乾照片（可打包下載）
           </Link>
+          {/*
+            冷知識測驗跟上面三個不同：它不需要報到，任何人點連結就能玩。
+            放在這裡只是因為主持人要用的東西都在這一頁。
+          */}
+          <Link
+            href={`/host/${event.code}/trivia`}
+            className="inline-block rounded-lg border border-ink-700 px-5 py-2.5 text-sm text-ink-200"
+          >
+            開啟冷知識測驗（出題與排行榜）
+          </Link>
         </div>
 
         {showImport ? (

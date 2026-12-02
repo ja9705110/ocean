@@ -9,6 +9,7 @@ import {
   toStageConfigJson,
 } from "@/lib/stageConfig";
 import type { StageConfig } from "@/lib/stageConfig";
+import { toTriviaConfigJson, type TriviaConfig } from "@/lib/trivia/ending";
 import type { StageDisplay } from "@/lib/stageDisplay";
 import type { EventStatus } from "@/lib/eventStatus";
 
@@ -128,6 +129,8 @@ export interface EventSettingsPatch {
   readonly stageDisplay?: StageDisplay;
   /** 大螢幕的流速與主視覺文字 */
   readonly stageConfig?: StageConfig;
+  /** 線上冷知識測驗的標題、說明、音樂與週年回顧（T1） */
+  readonly triviaConfig?: TriviaConfig;
 }
 
 /**
@@ -202,6 +205,9 @@ export async function updateEventSettings(
   }
   if (patch.stageConfig !== undefined) {
     row.stage_config = toStageConfigJson(patch.stageConfig);
+  }
+  if (patch.triviaConfig !== undefined) {
+    row.trivia_config = toTriviaConfigJson(patch.triviaConfig);
   }
 
   const { error } = await supabase.from("events").update(row).eq("id", eventId);

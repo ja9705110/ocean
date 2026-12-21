@@ -17,7 +17,11 @@ import {
 import { CaptainPanel } from "./CaptainPanel";
 import { uploadQuizImage } from "@/lib/quiz/image";
 import { quizTheme } from "@/lib/quiz/themes";
-import { NEW_QUESTION, QUIZ_PHASE_LABEL } from "@/lib/quiz/types";
+import {
+  NEW_QUESTION,
+  QUIZ_CORRECT_MAX,
+  QUIZ_PHASE_LABEL,
+} from "@/lib/quiz/types";
 import type {
   QuizPhase,
   QuizQuestion,
@@ -130,7 +134,9 @@ export function QuizPanel({ sessionId, eventId, themeKey }: QuizPanelProps) {
       setError(null);
       try {
         const url = await uploadQuizImage(eventId, file);
-        setDraft((current) => (current ? { ...current, imageUrl: url } : current));
+        setDraft((current) =>
+          current ? { ...current, imageUrl: url } : current,
+        );
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
@@ -196,7 +202,9 @@ export function QuizPanel({ sessionId, eventId, themeKey }: QuizPanelProps) {
               </button>
             ) : (
               <span className="text-xs text-ink-500">
-                {questions.length === 0 ? "先在下面新增題目" : "所有題目都出過了"}
+                {questions.length === 0
+                  ? "先在下面新增題目"
+                  : "所有題目都出過了"}
               </span>
             )
           ) : null}
@@ -322,19 +330,20 @@ export function QuizPanel({ sessionId, eventId, themeKey }: QuizPanelProps) {
                     <span
                       key={index}
                       className={`text-xs ${
-                        index === q.correctIndex
+                        q.correctIndexes.includes(index)
                           ? "text-signal-400"
                           : "text-ink-500"
                       }`}
                     >
                       {theme.options[index]?.name} {text}
-                      {index === q.correctIndex ? "（正解）" : ""}
+                      {q.correctIndexes.includes(index) ? "（正解）" : ""}
                     </span>
                   ))}
                 </div>
                 <p className="mt-2 text-[0.7rem] text-ink-600">
-                  讀題 {q.prepSeconds} 秒 ｜ 作答 {q.answerSeconds} 秒 ｜ 公布{" "}
-                  {q.revealSeconds} 秒 ｜ 滿分 {q.points}
+                  {q.multi ? "複選" : "單選"} ｜ 讀題 {q.prepSeconds} 秒 ｜ 作答{" "}
+                  {q.answerSeconds} 秒 ｜ 公布 {q.revealSeconds} 秒 ｜ 滿分{" "}
+                  {q.points}
                   {q.answerCount > 0 ? ` ｜ 已有 ${q.answerCount} 筆作答` : ""}
                 </p>
               </div>
@@ -365,9 +374,7 @@ export function QuizPanel({ sessionId, eventId, themeKey }: QuizPanelProps) {
                       ) {
                         return;
                       }
-                      run(() =>
-                        resetQuizQuestion(q.id).then(() => undefined),
-                      );
+                      run(() => resetQuizQuestion(q.id).then(() => undefined));
                     }}
                   >
                     ⟲
@@ -396,7 +403,8 @@ export function QuizPanel({ sessionId, eventId, themeKey }: QuizPanelProps) {
                       prompt: q.prompt,
                       imageUrl: q.imageUrl,
                       options: [...q.options],
-                      correctIndex: q.correctIndex,
+                      correctIndexes: [...q.correctIndexes],
+                      multi: q.multi,
                       prepSeconds: q.prepSeconds,
                       answerSeconds: q.answerSeconds,
                       revealSeconds: q.revealSeconds,
@@ -430,7 +438,10 @@ export function QuizPanel({ sessionId, eventId, themeKey }: QuizPanelProps) {
             {draft.id ? "修改題目" : "新增題目"}
           </h3>
 
-          <label htmlFor="quiz-prompt" className="mt-5 block text-xs text-ink-400">
+          <label
+            htmlFor="quiz-prompt"
+            className="mt-5 block text-xs text-ink-400"
+          >
             題目
           </label>
           <textarea
@@ -487,23 +498,82 @@ export function QuizPanel({ sessionId, eventId, themeKey }: QuizPanelProps) {
             </span>
           </div>
 
+          {/*
+            單選／複選的切換。放在選項上面：主持人要先決定這一題是
+            哪一種，才知道左邊那排要點一個還是點兩個。
+          */}
+          <label className="mt-5 flex items-start gap-3 text-sm text-ink-300">
+            <input
+              type="checkbox"
+              checked={draft.multi}
+              disabled={busy}
+              onChange={(e) => {
+                const multi = e.target.checked;
+                setDraft({
+                  ...draft,
+                  multi,
+                  // 切回單選時只留第一個正解，否則存檔會被伺服器打回來
+                  correctIndexes: multi
+                    ? draft.correctIndexes
+                    : draft.correctIndexes.slice(0, 1),
+                });
+              }}
+              className="mt-0.5 accent-signal-500"
+            />
+            <span>
+              這一題是複選題
+              <span className="mt-1 block text-xs leading-relaxed text-ink-500">
+                正解最多 {QUIZ_CORRECT_MAX} 個。手機上要勾完按送出，
+                大螢幕會標「複選題」。選錯一個會抵銷一個選對的，
+                所以全部都按拿不到分數。
+              </span>
+            </span>
+          </label>
+
           <p className="mt-5 text-xs text-ink-400">
-            四個答案 —— 點左邊的圖案把它設成正解
+            四個答案 ——{" "}
+            {draft.multi
+              ? `點左邊的圖案選出正解，最多 ${QUIZ_CORRECT_MAX} 個`
+              : "點左邊的圖案把它設成正解"}
           </p>
           <div className="mt-3 space-y-2">
             {theme.options.map((option, index) => (
               <div key={option.creatureKey} className="flex items-center gap-3">
                 <button
                   type="button"
-                  onClick={() => setDraft({ ...draft, correctIndex: index })}
+                  onClick={() =>
+                    setDraft({
+                      ...draft,
+                      correctIndexes: draft.multi
+                        ? draft.correctIndexes.includes(index)
+                          ? draft.correctIndexes.filter((i) => i !== index)
+                          : /*
+                              已經滿兩個就把最早選的擠掉，而不是不理他。
+                              按了沒反應的話主持人會以為壞掉而一直按。
+                            */
+                            [
+                              ...draft.correctIndexes.slice(
+                                draft.correctIndexes.length >= QUIZ_CORRECT_MAX
+                                  ? 1
+                                  : 0,
+                              ),
+                              index,
+                            ].sort((a, b) => a - b)
+                        : [index],
+                    })
+                  }
                   title={`把「${option.name}」設為正解`}
                   className={`flex shrink-0 items-center gap-2 rounded-lg border px-3 py-2 transition-colors duration-300 ease-world ${
-                    draft.correctIndex === index
+                    draft.correctIndexes.includes(index)
                       ? "border-signal-500 bg-signal-900/40"
                       : "border-ink-700 hover:bg-ink-800"
                   }`}
                 >
-                  <CreatureMark creatureKey={option.creatureKey} size={26} color={option.color} />
+                  <CreatureMark
+                    creatureKey={option.creatureKey}
+                    size={26}
+                    color={option.color}
+                  />
                   <span className="text-xs text-ink-300">{option.name}</span>
                 </button>
                 <input

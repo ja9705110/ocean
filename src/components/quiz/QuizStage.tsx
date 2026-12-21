@@ -230,6 +230,16 @@ export function QuizStage({ sessionId }: QuizStageProps) {
                 }`}
               >
                 {state.prompt}
+                {/*
+                  大螢幕要標出來這是複選題。全場同時作答，
+                  沒標的話大家照單選的習慣按一個就放下手機，
+                  等公布才發現少選——那時候已經來不及了。
+                */}
+                {state.multi ? (
+                  <span className="ml-[1.5vw] align-middle text-[2vw] font-medium text-[var(--q-accent)]">
+                    （複選題）
+                  </span>
+                ) : null}
               </h1>
             </div>
 
@@ -254,45 +264,47 @@ export function QuizStage({ sessionId }: QuizStageProps) {
                 </span>
               </div>
             ) : (
-            <div className="mt-[3vh] grid flex-1 grid-cols-2 gap-[2vw] pb-[2vh]">
-              {theme.options.map((option, index) => {
-                const isCorrect = revealed && state.correctIndex === index;
-                const dimmed = revealed && !isCorrect;
-                const count = state.optionCounts?.[index];
+              <div className="mt-[3vh] grid flex-1 grid-cols-2 gap-[2vw] pb-[2vh]">
+                {theme.options.map((option, index) => {
+                  const isCorrect =
+                    revealed &&
+                    (state.correctIndexes?.includes(index) ?? false);
+                  const dimmed = revealed && !isCorrect;
+                  const count = state.optionCounts?.[index];
 
-                return (
-                  <div
-                    key={option.creatureKey}
-                    className={[
-                      "flex items-center gap-[2vw] rounded-[1.6vw] px-[2.4vw] py-[2vh] transition-all duration-500",
-                      isCorrect
-                        ? "scale-[1.02] shadow-2xl ring-[0.5vw]"
-                        : dimmed
-                          ? "opacity-35 grayscale"
-                          : "shadow-lg",
-                    ].join(" ")}
-                    style={{
-                      backgroundColor: option.surface,
-                      color: option.color,
-                    }}
-                  >
-                    <CreatureMark
-                      creatureKey={option.creatureKey}
-                      size={92}
-                      color={option.color}
-                    />
-                    <span className="flex-1 text-[2.6vw] leading-tight font-medium text-[var(--q-text)]">
-                      {state.options?.[index]}
-                    </span>
-                    {revealed && count !== undefined ? (
-                      <span className="text-[2vw] font-semibold tabular-nums">
-                        {count}
+                  return (
+                    <div
+                      key={option.creatureKey}
+                      className={[
+                        "flex items-center gap-[2vw] rounded-[1.6vw] px-[2.4vw] py-[2vh] transition-all duration-500",
+                        isCorrect
+                          ? "scale-[1.02] shadow-2xl ring-[0.5vw]"
+                          : dimmed
+                            ? "opacity-35 grayscale"
+                            : "shadow-lg",
+                      ].join(" ")}
+                      style={{
+                        backgroundColor: option.surface,
+                        color: option.color,
+                      }}
+                    >
+                      <CreatureMark
+                        creatureKey={option.creatureKey}
+                        size={92}
+                        color={option.color}
+                      />
+                      <span className="flex-1 text-[2.6vw] leading-tight font-medium text-[var(--q-text)]">
+                        {state.options?.[index]}
                       </span>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
+                      {revealed && count !== undefined ? (
+                        <span className="text-[2vw] font-semibold tabular-nums">
+                          {count}
+                        </span>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </>
         )}
@@ -395,11 +407,14 @@ function StageTimer({
 }: StageTimerProps) {
   if (revealed) {
     return (
-      <p className="text-[2vw] font-medium text-[var(--q-text-soft)]">正確答案</p>
+      <p className="text-[2vw] font-medium text-[var(--q-text-soft)]">
+        正確答案
+      </p>
     );
   }
 
-  const label = stage === "prep" ? "讀題" : stage === "answer" ? "作答" : "時間到";
+  const label =
+    stage === "prep" ? "讀題" : stage === "answer" ? "作答" : "時間到";
 
   return (
     <div className="flex items-center gap-[2vw]">
@@ -448,8 +463,7 @@ function Scoreboard({
       ? players.slice(0, 10)
       : teams.filter((t) => t.playerCount > 0).slice(0, 10);
   const top = rows[0];
-  const best =
-    top && "totalPoints" in top ? Math.max(top.totalPoints, 1) : 1;
+  const best = top && "totalPoints" in top ? Math.max(top.totalPoints, 1) : 1;
 
   return (
     <div className="flex flex-1 flex-col">
@@ -506,7 +520,9 @@ function Scoreboard({
               <span className="relative flex-1 text-[2.2vw] font-medium text-[var(--q-text)]">
                 {label}
               </span>
-              <span className="relative text-[1.4vw] text-[var(--q-bg)]0">{sub}</span>
+              <span className="relative text-[1.4vw] text-[var(--q-bg)]0">
+                {sub}
+              </span>
               <span className="relative text-[2.4vw] font-semibold text-[var(--q-text)] tabular-nums">
                 {points}
               </span>

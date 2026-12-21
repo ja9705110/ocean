@@ -50,6 +50,16 @@ export function parseQuizMode(value: unknown): QuizMode {
   return value === "individual" || value === "team" ? value : "captain";
 }
 
+/**
+ * 一題最多幾個正解。
+ *
+ * 跟冷知識測驗的 TRIVIA_CORRECT_MAX 是同一條線，而且是計分公式的
+ * 前提而不是隨便訂的：正解放寬到三個的話，四個全按會變成 (3−1)/3，
+ * 還有三分之二的分數，等於鼓勵大家全部按。
+ * 資料庫的 quiz_questions_correct_indexes_ok 擋著同一條線。
+ */
+export const QUIZ_CORRECT_MAX = 2;
+
 export interface QuizQuestion {
   readonly id: string;
   readonly ordinal: number;
@@ -58,7 +68,9 @@ export interface QuizQuestion {
   readonly imageUrl: string | null;
   /** 固定四個，順序對應四種海洋生物 */
   readonly options: readonly string[];
-  readonly correctIndex: number;
+  readonly correctIndexes: readonly number[];
+  /** 複選題：可以勾好幾個，要按送出 */
+  readonly multi: boolean;
   readonly prepSeconds: number;
   readonly answerSeconds: number;
   /** 公布正確答案停留多久才跳到分數 */
@@ -73,7 +85,8 @@ export interface QuizQuestionInput {
   readonly prompt: string;
   readonly imageUrl: string | null;
   readonly options: readonly string[];
-  readonly correctIndex: number;
+  readonly correctIndexes: readonly number[];
+  readonly multi: boolean;
   readonly prepSeconds: number;
   readonly answerSeconds: number;
   readonly revealSeconds: number;
@@ -85,7 +98,8 @@ export const NEW_QUESTION: QuizQuestionInput = {
   prompt: "",
   imageUrl: null,
   options: ["", "", "", ""],
-  correctIndex: 0,
+  correctIndexes: [0],
+  multi: false,
   prepSeconds: 5,
   answerSeconds: 20,
   revealSeconds: 6,
@@ -111,8 +125,12 @@ export interface QuizPlayState {
   readonly revealSeconds: number;
   readonly startedAtMs: number | null;
   readonly serverMs: number;
-  readonly myChoice: number | null;
-  readonly correctIndex: number | null;
+  readonly myChoices: readonly number[];
+  readonly correctIndexes: readonly number[] | null;
+  /** 這一題是不是複選 */
+  readonly multi: boolean;
+  /** 有幾個正解。畫面上要寫「選 2 個」用的 */
+  readonly correctTotal: number;
   readonly myPoints: number | null;
   readonly myTotal: number;
   /**
@@ -171,7 +189,8 @@ export interface QuizStageState {
   readonly serverMs: number;
   readonly answeredCount: number;
   readonly playerCount: number;
-  readonly correctIndex: number | null;
+  readonly correctIndexes: readonly number[] | null;
+  readonly multi: boolean;
   readonly optionCounts: readonly number[] | null;
 }
 

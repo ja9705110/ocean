@@ -83,7 +83,8 @@ interface QuestionRow {
   readonly prompt: string;
   readonly image_url: string | null;
   readonly options: string[];
-  readonly correct_index: number;
+  readonly correct_indexes: number[] | null;
+  readonly multi: boolean | null;
   readonly prep_seconds: number;
   readonly answer_seconds: number;
   readonly reveal_seconds: number;
@@ -109,7 +110,8 @@ export async function listQuizQuestions(
     prompt: row.prompt,
     imageUrl: row.image_url,
     options: row.options,
-    correctIndex: row.correct_index,
+    correctIndexes: row.correct_indexes ?? [0],
+    multi: row.multi === true,
     prepSeconds: row.prep_seconds,
     answerSeconds: row.answer_seconds,
     revealSeconds: row.reveal_seconds,
@@ -128,12 +130,13 @@ export async function saveQuizQuestion(
     p_question_id: input.id,
     p_prompt: input.prompt,
     p_options: input.options,
-    p_correct_index: input.correctIndex,
+    p_correct_indexes: [...input.correctIndexes],
     p_prep_seconds: input.prepSeconds,
     p_answer_seconds: input.answerSeconds,
     p_points: input.points,
     p_image_url: input.imageUrl,
     p_reveal_seconds: input.revealSeconds,
+    p_multi: input.multi,
   });
 
   if (error) {
@@ -238,7 +241,10 @@ export async function jumpQuizPhase(
 export async function claimCaptain(
   sessionId: string,
   deviceToken: string,
-): Promise<{ readonly captainName: string | null; readonly iAmCaptain: boolean }> {
+): Promise<{
+  readonly captainName: string | null;
+  readonly iAmCaptain: boolean;
+}> {
   const supabase = getSupabaseBrowserClient();
   const { data, error } = await supabase.rpc("claim_captain", {
     p_session_id: sessionId,
@@ -249,10 +255,12 @@ export async function claimCaptain(
     throw new Error(translateRpcError(error.message));
   }
 
-  const row = ((data ?? []) as {
-    captain_name: string | null;
-    i_am_captain: boolean;
-  }[])[0];
+  const row = (
+    (data ?? []) as {
+      captain_name: string | null;
+      i_am_captain: boolean;
+    }[]
+  )[0];
 
   return {
     captainName: row?.captain_name ?? null,
@@ -293,16 +301,23 @@ export async function resetQuizQuestion(questionId: string): Promise<number> {
   return toNumber(data);
 }
 
+/**
+ * 送出這一題的答案。
+ *
+ * 單選題送一個元素的陣列，複選題送勾起來的那幾個。
+ * 空陣列會被伺服器擋下來——海洋問答沒有「沒作答也要送」這件事，
+ * 時間到就是沒答。
+ */
 export async function submitQuizAnswer(
   questionId: string,
   deviceToken: string,
-  choiceIndex: number,
+  choiceIndexes: readonly number[],
 ): Promise<void> {
   const supabase = getSupabaseBrowserClient();
   const { error } = await supabase.rpc("submit_quiz_answer", {
     p_question_id: questionId,
     p_device_token: deviceToken,
-    p_choice_index: choiceIndex,
+    p_choice_indexes: [...choiceIndexes],
   });
 
   if (error) {
@@ -348,8 +363,10 @@ interface PlayStateRow {
   readonly reveal_seconds: number | null;
   readonly started_at_ms: number | string | null;
   readonly server_ms: number | string;
-  readonly my_choice: number | null;
-  readonly correct_index: number | null;
+  readonly my_choices: number[] | null;
+  readonly correct_indexes: number[] | null;
+  readonly multi?: boolean;
+  readonly correct_total?: number | string | null;
   readonly my_points: number | null;
   readonly my_total: number | string | null;
   /** 舊版的 SQL 還沒裝上去時這三欄會是 undefined */
@@ -393,8 +410,10 @@ export async function getQuizPlayState(
     revealSeconds: toNumber(row.reveal_seconds, 6),
     startedAtMs: toNullableNumber(row.started_at_ms),
     serverMs: toNumber(row.server_ms, Date.now()),
-    myChoice: row.my_choice,
-    correctIndex: row.correct_index,
+    myChoices: row.my_choices ?? [],
+    correctIndexes: row.correct_indexes,
+    multi: row.multi === true,
+    correctTotal: toNumber(row.correct_total, 1),
     myPoints: row.my_points,
     myTotal: toNumber(row.my_total),
     // 舊的 SQL 還沒裝上去時這三欄是 undefined，退回原本的行為
@@ -413,6 +432,8 @@ interface StageStateRow extends PlayStateRow {
   readonly mode: string;
   readonly answered_count: number | string;
   readonly player_count: number | string;
+  readonly correct_indexes: number[] | null;
+  readonly multi?: boolean;
   readonly option_counts: number[] | null;
 }
 
@@ -450,7 +471,8 @@ export async function getQuizStageState(
     serverMs: toNumber(row.server_ms, Date.now()),
     answeredCount: toNumber(row.answered_count),
     playerCount: toNumber(row.player_count),
-    correctIndex: row.correct_index,
+    correctIndexes: row.correct_indexes,
+    multi: row.multi === true,
     optionCounts: row.option_counts,
   };
 }

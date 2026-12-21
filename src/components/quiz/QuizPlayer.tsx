@@ -51,7 +51,10 @@ export function QuizPlayer({
   teamColor,
 }: QuizPlayerProps) {
   const [state, setState] = useState<QuizPlayState | null>(null);
-  const [pending, setPending] = useState<number | null>(null);
+  /** 已經送出、還在等伺服器回聲的那一組答案 */
+  const [pending, setPending] = useState<readonly number[] | null>(null);
+  /** 複選題勾起來但還沒按送出的 */
+  const [draft, setDraft] = useState<readonly number[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [claiming, setClaiming] = useState(false);
   const [tick, setTick] = useState(0);
@@ -97,6 +100,12 @@ export function QuizPlayer({
       if (!cancelled) {
         setPending(null);
         setError(null);
+        /*
+          複選題勾到一半的也要清掉。不清的話，上一題勾的格子會
+          留在下一題上，而且在「看題目」那幾秒就已經亮著——
+          看起來像系統幫你選好了。
+        */
+        setDraft([]);
       }
     };
     void reset();
@@ -169,7 +178,12 @@ export function QuizPlayer({
     });
   }, [sessionId, refresh]);
 
-  const answered = state?.myChoice ?? pending;
+  /*
+    已經作答的那一組。伺服器回來的優先，還沒回來就用本地剛送出的，
+    都沒有就是 null（還沒答）。
+  */
+  const answered: readonly number[] | null =
+    state && state.myChoices.length > 0 ? state.myChoices : pending;
   const phase = timeline(
     clock.now(),
     state?.startedAtMs ?? null,
@@ -179,7 +193,11 @@ export function QuizPlayer({
 
   // 讀題倒數的最後三秒給一下震動，低頭的人也知道要準備了
   useEffect(() => {
-    if (phase.stage === "prep" && phase.secondsLeft <= 3 && phase.secondsLeft > 0) {
+    if (
+      phase.stage === "prep" &&
+      phase.secondsLeft <= 3 &&
+      phase.secondsLeft > 0
+    ) {
       if (lastCountdownRef.current !== phase.secondsLeft) {
         lastCountdownRef.current = phase.secondsLeft;
         hapticCountdown(false);
@@ -203,15 +221,15 @@ export function QuizPlayer({
   }, [sessionId, deviceToken, refresh]);
 
   const choose = useCallback(
-    async (index: number) => {
-      if (!state?.questionId || answered !== null) {
+    async (choices: readonly number[]) => {
+      if (!state?.questionId || answered !== null || choices.length === 0) {
         return;
       }
-      setPending(index);
+      setPending(choices);
       setError(null);
       hapticStroke(1);
       try {
-        await submitQuizAnswer(state.questionId, deviceToken, index);
+        await submitQuizAnswer(state.questionId, deviceToken, choices);
       } catch (submitError) {
         setPending(null);
         setError(
@@ -224,9 +242,19 @@ export function QuizPlayer({
     [state, answered, deviceToken],
   );
 
+  /** 複選題：勾選／取消。單選題點下去就直接送出，不會走到這裡 */
+  const toggle = useCallback((index: number) => {
+    setDraft((current) =>
+      current.includes(index)
+        ? current.filter((i) => i !== index)
+        : [...current, index].sort((a, b) => a - b),
+    );
+  }, []);
+
   // 隊長代表賽時只有隊長按得動。伺服器端也會擋，這裡只是不要給錯的期待。
   const mayAnswer = state?.mode !== "captain" || state.iAmCaptain;
-  const open = phase.stage === "answer" && state?.phase !== "reveal" && mayAnswer;
+  const open =
+    phase.stage === "answer" && state?.phase !== "reveal" && mayAnswer;
   const revealed = state?.phase === "reveal" || state?.phase === "scoreboard";
   void tick;
 
@@ -254,42 +282,53 @@ export function QuizPlayer({
         這是給手機用的版面，寬度就照手機給。
       */}
       <div className="flex h-full w-full max-w-md flex-col overflow-hidden">
-      {/* 抬頭：隊伍與累計分數 */}
-      <header className="flex shrink-0 items-center justify-between px-5 pt-4 text-sm">
-        <span className="flex items-center gap-2">
-          <span
-            className="size-2.5 rounded-full"
-            style={{ backgroundColor: teamColor }}
-          />
-          {teamName}
-        </span>
-        <span className="flex items-center gap-3">
-          <span className="tabular-nums text-[var(--q-text-soft)]">
-            {state?.myTotal ?? 0} 分
+        {/* 抬頭：隊伍與累計分數 */}
+        <header className="flex shrink-0 items-center justify-between px-5 pt-4 text-sm">
+          <span className="flex items-center gap-2">
+            <span
+              className="size-2.5 rounded-full"
+              style={{ backgroundColor: teamColor }}
+            />
+            {teamName}
           </span>
-        </span>
-      </header>
+          <span className="flex items-center gap-3">
+            <span className="tabular-nums text-[var(--q-text-soft)]">
+              {state?.myTotal ?? 0} 分
+            </span>
+          </span>
+        </header>
 
-      {/*
+        {/*
         公布分數這一段，手機上的主角就是排行榜，不是題目。
 
         上一版把它接在選項底下，但選項那一格是 flex-1——它會把剩下的
         空間全部吃掉，排行榜整塊被推到畫面外，要往下捲才看得到。
         手機上沒有人會想到要捲。所以這裡直接換掉整頁，跟大螢幕一致。
       */}
-      {/*
+        {/*
         頒獎中（C37）。主角在大螢幕上，手機這邊要做的是
         「叫大家抬頭」，順便讓沒被念到名字的人看得到自己排第幾——
         那正是這一刻最多人想知道的事。
       */}
-      {state?.phase === "awards" ? (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <section className="shrink-0 px-5 pt-6 pb-2 text-center">
-            <p className="text-xl font-medium text-[var(--q-text)]">頒獎中</p>
-            <p className="mt-1 text-sm text-[var(--q-text-soft)]">
-              抬頭看大螢幕
-            </p>
-          </section>
+        {state?.phase === "awards" ? (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <section className="shrink-0 px-5 pt-6 pb-2 text-center">
+              <p className="text-xl font-medium text-[var(--q-text)]">頒獎中</p>
+              <p className="mt-1 text-sm text-[var(--q-text-soft)]">
+                抬頭看大螢幕
+              </p>
+            </section>
+            <PlayerRanking
+              sessionId={sessionId}
+              mode={state.mode}
+              teamName={teamName}
+              teamColor={teamColor}
+              myTotal={state.myTotal}
+            />
+          </div>
+        ) : state !== null &&
+          state.phase === "scoreboard" &&
+          state.questionId !== null ? (
           <PlayerRanking
             sessionId={sessionId}
             mode={state.mode}
@@ -297,29 +336,18 @@ export function QuizPlayer({
             teamColor={teamColor}
             myTotal={state.myTotal}
           />
-        </div>
-      ) : state !== null &&
-      state.phase === "scoreboard" &&
-      state.questionId !== null ? (
-        <PlayerRanking
-          sessionId={sessionId}
-          mode={state.mode}
-          teamName={teamName}
-          teamColor={teamColor}
-          myTotal={state.myTotal}
-        />
-      ) : state === null || state.phase === "idle" || !state.questionId ? (
-        <Waiting
-          theme={theme}
-          mode={state?.mode ?? "captain"}
-          iAmCaptain={state?.iAmCaptain ?? false}
-          captainName={state?.captainName ?? null}
-          claiming={claiming}
-          onClaim={() => void claim()}
-        />
-      ) : (
-        <>
-          {/*
+        ) : state === null || state.phase === "idle" || !state.questionId ? (
+          <Waiting
+            theme={theme}
+            mode={state?.mode ?? "captain"}
+            iAmCaptain={state?.iAmCaptain ?? false}
+            captainName={state?.captainName ?? null}
+            claiming={claiming}
+            onClaim={() => void claim()}
+          />
+        ) : (
+          <>
+            {/*
             題目要不要出現在手機上，由後台那個勾選框決定（C26）。
 
             預設是不出現：題目只在大螢幕，手機是「動作」的地方。
@@ -329,45 +357,49 @@ export function QuizPlayer({
             但看不清楚大螢幕的人確實存在，所以留了開關。
             關掉時後端根本不送題目文字，這裡也就沒有東西可以顯示。
           */}
-          <section className="flex shrink-0 items-baseline justify-between px-5 pt-3">
-            <p className="text-xs tracking-widest text-[var(--q-text-soft)]">
-              第 {state.questionNo} 題 ／ 共 {state.questionTotal} 題
-            </p>
-            {state.showPrompt ? null : (
-              <p className="text-xs text-[var(--q-text-soft)]">題目看大螢幕</p>
-            )}
-          </section>
-
-          {state.showPrompt && state.prompt ? (
-            <section className="shrink-0 px-5 pt-2">
-              <h1 className="text-lg leading-snug font-medium text-[var(--q-text)]">
-                {state.prompt}
-              </h1>
-              {state.imageUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={state.imageUrl}
-                  alt=""
-                  className="mt-2 max-h-[18vh] w-full rounded-xl object-contain"
-                />
-              ) : null}
+            <section className="flex shrink-0 items-baseline justify-between px-5 pt-3">
+              <p className="text-xs tracking-widest text-[var(--q-text-soft)]">
+                第 {state.questionNo} 題 ／ 共 {state.questionTotal} 題
+              </p>
+              {state.showPrompt ? null : (
+                <p className="text-xs text-[var(--q-text-soft)]">
+                  題目看大螢幕
+                </p>
+              )}
             </section>
-          ) : null}
 
-          <div className="shrink-0 px-5 pt-2">
-            <TimerBar
-              stage={phase.stage}
-              secondsLeft={phase.secondsLeft}
-              progress={phase.progress}
-              answered={answered !== null}
-            />
-          </div>
+            {state.showPrompt && state.prompt ? (
+              <section className="shrink-0 px-5 pt-2">
+                <h1 className="text-lg leading-snug font-medium text-[var(--q-text)]">
+                  {state.prompt}
+                </h1>
+                {state.imageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={state.imageUrl}
+                    alt=""
+                    className="mt-2 max-h-[18vh] w-full rounded-xl object-contain"
+                  />
+                ) : null}
+              </section>
+            ) : null}
 
-          {error ? (
-            <p className="shrink-0 px-5 pt-3 text-sm text-[#c2410c]">{error}</p>
-          ) : null}
+            <div className="shrink-0 px-5 pt-2">
+              <TimerBar
+                stage={phase.stage}
+                secondsLeft={phase.secondsLeft}
+                progress={phase.progress}
+                answered={answered !== null}
+              />
+            </div>
 
-          {/*
+            {error ? (
+              <p className="shrink-0 px-5 pt-3 text-sm text-[#c2410c]">
+                {error}
+              </p>
+            ) : null}
+
+            {/*
             選項只給按得下去的人（C23）。
 
             隊長代表賽裡，九個人看著四顆自己按不動的按鈕沒有意義——
@@ -377,148 +409,180 @@ export function QuizPlayer({
 
             team／individual 模式裡人人都能按，那就人人都有選項。
           */}
-          {!state.showOptions ? (
-            /*
+            {!state.showOptions ? (
+              /*
               主持人把選項關掉了（C26）。這時候手機上沒有任何按鈕，
               整場就只剩下大螢幕與討論——那是主持人刻意選的玩法，
               所以這裡講清楚是「關掉了」，不是壞了。
             */
-            <div className="mx-5 mt-3 shrink-0 rounded-xl bg-[var(--q-surface)] px-4 py-3 text-sm text-[var(--q-text-soft)]">
-              這一輪不在手機上作答，請看大螢幕。
-            </div>
-          ) : !mayAnswer ? (
-            <div className="mx-5 mt-3 shrink-0 rounded-xl bg-[var(--q-surface)] px-4 py-3 text-sm text-[var(--q-text-soft)]">
-              {state.captainName
-                ? `這一桌由 ${state.captainName} 代表作答。在下面跟他說你想選哪一個。`
-                : "這一桌還沒有桌長。先在下面討論，推一個人出來按。"}
-            </div>
-          ) : phase.stage === "prep" ? (
-            /*
+              <div className="mx-5 mt-3 shrink-0 rounded-xl bg-[var(--q-surface)] px-4 py-3 text-sm text-[var(--q-text-soft)]">
+                這一輪不在手機上作答，請看大螢幕。
+              </div>
+            ) : !mayAnswer ? (
+              <div className="mx-5 mt-3 shrink-0 rounded-xl bg-[var(--q-surface)] px-4 py-3 text-sm text-[var(--q-text-soft)]">
+                {state.captainName
+                  ? `這一桌由 ${state.captainName} 代表作答。在下面跟他說你想選哪一個。`
+                  : "這一桌還沒有桌長。先在下面討論，推一個人出來按。"}
+              </div>
+            ) : phase.stage === "prep" ? (
+              /*
               讀題時不給選項（C22）。那幾秒是要大家看大螢幕上的題目，
               選項一起出現就會變成邊讀邊猜，而且會有人手指懸在按鈕上
               完全沒在讀題。
             */
-            <div className="flex shrink-0 flex-col items-center justify-center px-8 py-6">
-              <span className="text-6xl leading-none font-semibold text-[var(--q-accent)] tabular-nums">
-                {phase.secondsLeft}
-              </span>
-              <span className="mt-3 text-center text-sm leading-relaxed text-[var(--q-text-soft)]">
-                先看大螢幕上的題目
-                <br />
-                倒數結束才會出現選項
-              </span>
-            </div>
-          ) : (
-          <div className="grid shrink-0 grid-cols-2 gap-2.5 px-4 pt-3 pb-2">
-            {theme.options.map((option, index) => {
-              const text = state.options?.[index] ?? "";
-              const chosen = answered === index;
-              const isCorrect = revealed && state.correctIndex === index;
-              const isWrong = revealed && chosen && !isCorrect;
+              <div className="flex shrink-0 flex-col items-center justify-center px-8 py-6">
+                <span className="text-6xl leading-none font-semibold text-[var(--q-accent)] tabular-nums">
+                  {phase.secondsLeft}
+                </span>
+                <span className="mt-3 text-center text-sm leading-relaxed text-[var(--q-text-soft)]">
+                  先看大螢幕上的題目
+                  <br />
+                  倒數結束才會出現選項
+                </span>
+              </div>
+            ) : (
+              <div className="grid shrink-0 grid-cols-2 gap-2.5 px-4 pt-3 pb-2">
+                {theme.options.map((option, index) => {
+                  const text = state.options?.[index] ?? "";
+                  // 送出之前看 draft，送出之後看 answered
+                  const chosen =
+                    answered !== null
+                      ? answered.includes(index)
+                      : draft.includes(index);
+                  const isCorrect =
+                    revealed &&
+                    (state.correctIndexes?.includes(index) ?? false);
+                  const isWrong = revealed && chosen && !isCorrect;
 
-              return (
-                <button
-                  key={option.creatureKey}
-                  type="button"
-                  disabled={!open || answered !== null}
-                  onClick={() => void choose(index)}
-                  className={[
-                    "flex flex-col items-center justify-center gap-1.5 rounded-2xl border-2 px-3 py-2.5 text-center transition-all duration-200",
-                    // 公布之後：正確的放大、選錯的變灰，其餘淡出
-                    isCorrect
-                      ? "scale-[1.03] border-current shadow-lg"
-                      : isWrong
-                        ? // 自己選錯的那一張留著邊框、不打灰：
-                          // 公布之後他要找的就是「我按了哪一個」
-                          "border-current opacity-90"
-                        : revealed
-                          ? "border-transparent opacity-30 grayscale"
-                          : chosen
-                            ? "scale-[1.03] border-current shadow-lg"
-                            : open
-                              ? "border-transparent active:scale-95"
-                              : "border-transparent opacity-45",
-                  ].join(" ")}
-                  style={{
-                    color: option.color,
-                    backgroundColor: option.surface,
-                  }}
-                >
-                  <CreatureMark
-                    creatureKey={option.creatureKey}
-                    size={46}
-                    color={option.color}
-                  />
-                  <span className="text-sm leading-tight font-medium text-[var(--q-text)]">
-                    {text}
-                  </span>
-                  {/*
+                  return (
+                    <button
+                      key={option.creatureKey}
+                      type="button"
+                      disabled={!open || answered !== null}
+                      onClick={() =>
+                        state.multi ? toggle(index) : void choose([index])
+                      }
+                      className={[
+                        "flex flex-col items-center justify-center gap-1.5 rounded-2xl border-2 px-3 py-2.5 text-center transition-all duration-200",
+                        // 公布之後：正確的放大、選錯的變灰，其餘淡出
+                        isCorrect
+                          ? "scale-[1.03] border-current shadow-lg"
+                          : isWrong
+                            ? // 自己選錯的那一張留著邊框、不打灰：
+                              // 公布之後他要找的就是「我按了哪一個」
+                              "border-current opacity-90"
+                            : revealed
+                              ? "border-transparent opacity-30 grayscale"
+                              : chosen
+                                ? "scale-[1.03] border-current shadow-lg"
+                                : open
+                                  ? "border-transparent active:scale-95"
+                                  : "border-transparent opacity-45",
+                      ].join(" ")}
+                      style={{
+                        color: option.color,
+                        backgroundColor: option.surface,
+                      }}
+                    >
+                      <CreatureMark
+                        creatureKey={option.creatureKey}
+                        size={46}
+                        color={option.color}
+                      />
+                      <span className="text-sm leading-tight font-medium text-[var(--q-text)]">
+                        {text}
+                      </span>
+                      {/*
                     正解與「你選的」是兩件事，要分開標，而且可以同時出現。
                     只標正解的話，答錯的人看不出自己按了哪一個——
                     公布之後最想確認的偏偏就是這件事。
                   */}
-                  {revealed && (isCorrect || chosen) ? (
-                    <span className="text-xs leading-tight font-medium">
-                      {isCorrect ? "正確答案" : null}
-                      {isCorrect && chosen ? " ・ " : null}
-                      {chosen ? "你選的" : null}
-                    </span>
-                  ) : null}
-                </button>
-              );
-            })}
-          </div>
-          )}
-
-          <footer className="shrink-0 px-5 pt-1 pb-2 text-center text-sm leading-snug">
-            {revealed ? (
-              <RevealNote
-                myPoints={state.myPoints}
-                answered={answered !== null}
-                correct={answered === state.correctIndex}
-                myAnswer={
-                  answered === null ? null : (state.options?.[answered] ?? null)
-                }
-                correctAnswer={
-                  state.correctIndex === null
-                    ? null
-                    : (state.options?.[state.correctIndex] ?? null)
-                }
-              />
-            ) : answered !== null ? (
-              <span className="text-[var(--q-text-soft)]">
-                已送出「{state.options?.[answered]}」，等大家答完
-              </span>
-            ) : state.mode === "captain" && !state.iAmCaptain ? (
-              <span className="text-[var(--q-bg)]0">等隊長按下答案</span>
-            ) : open ? (
-              <span className="text-[var(--q-text-soft)]">
-                選一個 —— 越快答對分數越高
-              </span>
-            ) : phase.stage === "prep" ? (
-              <span className="text-[var(--q-text-soft)]">先看題目，時間到才能按</span>
-            ) : (
-              <span className="text-[var(--q-bg)]0">時間到了</span>
+                      {revealed && (isCorrect || chosen) ? (
+                        <span className="text-xs leading-tight font-medium">
+                          {isCorrect ? "正確答案" : null}
+                          {isCorrect && chosen ? " ・ " : null}
+                          {chosen ? "你選的" : null}
+                          {/* 複選題要看得出自己漏了哪一個 */}
+                          {isCorrect && !chosen && state.multi
+                            ? " ・ 沒選到"
+                            : null}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
             )}
-          </footer>
 
-          {/*
+            {/*
+            複選題的送出鍵。單選題沒有這一顆——點下去就送出，
+            維持原本「一下就過」的節奏。
+          */}
+            {state.multi && open && answered === null ? (
+              <div className="shrink-0 px-4 pb-1">
+                <button
+                  type="button"
+                  disabled={draft.length === 0}
+                  onClick={() => void choose(draft)}
+                  className="w-full rounded-xl border-2 border-current bg-[var(--q-accent)] py-3 text-base font-semibold text-[var(--q-bg)] transition-opacity duration-200 disabled:opacity-30"
+                >
+                  送出（已選 {draft.length} 個）
+                </button>
+              </div>
+            ) : null}
+
+            <footer className="shrink-0 px-5 pt-1 pb-2 text-center text-sm leading-snug">
+              {revealed ? (
+                <RevealNote
+                  myPoints={state.myPoints}
+                  answered={answered !== null}
+                  correct={
+                    answered !== null &&
+                    state.correctIndexes !== null &&
+                    answered.length === state.correctIndexes.length &&
+                    answered.every((i) => state.correctIndexes?.includes(i))
+                  }
+                  myAnswer={labelOf(answered, state.options)}
+                  correctAnswer={labelOf(state.correctIndexes, state.options)}
+                />
+              ) : answered !== null ? (
+                <span className="text-[var(--q-text-soft)]">
+                  已送出「{labelOf(answered, state.options)}」，等大家答完
+                </span>
+              ) : state.mode === "captain" && !state.iAmCaptain ? (
+                <span className="text-[var(--q-bg)]0">等隊長按下答案</span>
+              ) : open ? (
+                <span className="text-[var(--q-text-soft)]">
+                  {state.multi
+                    ? `選 ${state.correctTotal} 個 —— 選錯會抵銷選對的`
+                    : "選一個 —— 越快答對分數越高"}
+                </span>
+              ) : phase.stage === "prep" ? (
+                <span className="text-[var(--q-text-soft)]">
+                  先看題目，時間到才能按
+                </span>
+              ) : (
+                <span className="text-[var(--q-bg)]0">時間到了</span>
+              )}
+            </footer>
+
+            {/*
             下半部是聊天室，可以由主持人關掉（C26）。
 
             關掉時整個元件不掛上去——不是藏起來。掛著等於那 280 支手機
             還在各自訂閱與輪詢自己那一桌，關了卻沒省到，等於白花。
           */}
-          {state.showChat ? (
-            <TableChat
-              sessionId={sessionId}
-              deviceToken={deviceToken}
-              theme={theme}
-            />
-          ) : (
-            <div className="min-h-0 flex-1" />
-          )}
-        </>
-      )}
+            {state.showChat ? (
+              <TableChat
+                sessionId={sessionId}
+                deviceToken={deviceToken}
+                theme={theme}
+              />
+            ) : (
+              <div className="min-h-0 flex-1" />
+            )}
+          </>
+        )}
       </div>
     </main>
   );
@@ -531,6 +595,25 @@ interface WaitingProps {
   readonly captainName: string | null;
   readonly claiming: boolean;
   readonly onClaim: () => void;
+}
+
+/**
+ * 把一組選項編號變成看得懂的字。
+ *
+ * 複選題會有兩個答案，所以不能只取 options[index]——
+ * 公布時寫「正確答案是 海龜」而實際上有兩個，會被當成系統錯了。
+ */
+function labelOf(
+  indexes: readonly number[] | null,
+  options: readonly string[] | null,
+): string | null {
+  if (indexes === null || indexes.length === 0) {
+    return null;
+  }
+  const names = indexes
+    .map((i) => options?.[i] ?? "")
+    .filter((name) => name !== "");
+  return names.length === 0 ? null : names.join("、");
 }
 
 function Waiting({
@@ -688,10 +771,7 @@ function RevealNote({
  * 作答視窗進行中不必問——階段自己算得出來，題目也不會換。
  * 那段時間正是全場手機最忙的時候，省下的是最貴的那幾秒。
  */
-function nextPollDelay(
-  state: QuizPlayState | null,
-  nowMs: number,
-): number {
+function nextPollDelay(state: QuizPlayState | null, nowMs: number): number {
   if (!state || state.startedAtMs === null || !state.questionId) {
     return IDLE_POLL_MS;
   }

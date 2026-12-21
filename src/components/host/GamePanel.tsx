@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { TableCards } from "./TableCards";
 import { QuizPanel } from "./QuizPanel";
 import {
+  assignTeamsRandomly,
   createGameSession,
   deleteGameSession,
   endRound,
@@ -11,10 +12,12 @@ import {
   listTeams,
   renameTeam,
   resetGamePlayers,
+  setSessionGrouping,
   startRound,
   updateSessionConfig,
   updateSessionStatus,
 } from "@/lib/game/api";
+import { playUrl } from "@/lib/qrcode";
 import { GAME_STATUS_HINT, GAME_STATUS_LABEL } from "@/lib/game/types";
 import {
   QUIZ_MODE_HINT,
@@ -33,7 +36,12 @@ import {
   parseRescueConfig,
   toConfigPatch,
 } from "@/lib/game/rescue";
-import type { GameSession, GameSessionStatus, Team } from "@/lib/game/types";
+import type {
+  GameSession,
+  GameSessionStatus,
+  SessionGroupMode,
+  Team,
+} from "@/lib/game/types";
 
 /**
  * 遊戲場次管理（G0）。
@@ -57,6 +65,34 @@ const STATUS_ACTIONS: Record<
   playing: [{ to: "finished", label: "結束遊戲" }],
   finished: [],
 };
+
+/**
+ * 分組方式（C40）。
+ *
+ * fixed 是原本的做法，留在第一個：既有的活動都是這樣辦的，
+ * 打開後台看到的第一個選項應該是他已經熟悉的那一個。
+ */
+const GROUP_MODES: readonly {
+  key: SessionGroupMode;
+  label: string;
+  hint: string;
+}[] = [
+  {
+    key: "fixed",
+    label: "每桌一張 QR",
+    hint: "桌卡上各有各的代碼，掃哪一桌就是哪一隊。大家本來就有座位的時候用這個。",
+  },
+  {
+    key: "count",
+    label: "一個入口碼，固定分成幾隊",
+    hint: "整場只發一張 QR。掃進來的人會被平均攤到各隊，人數最多差一個。",
+  },
+  {
+    key: "size",
+    label: "一個入口碼，每隊固定人數",
+    hint: "整場只發一張 QR。湊滿一隊才開下一隊，來幾個人就開幾隊。",
+  },
+];
 
 const POLL_MS = 5000;
 
@@ -89,6 +125,15 @@ export function GamePanel({ eventId }: GamePanelProps) {
   const [resetName, setResetName] = useState("");
   /** 剛清掉幾個人，講一次就好 */
   const [resetNote, setResetNote] = useState<string | null>(null);
+  /**
+   * 分組設定的數值（C40）。
+   *
+   * 不直接改 session 身上的值：那一份每 5 秒會被輪詢蓋掉，
+   * 打到一半會跳回去。按儲存的時候才寫回資料庫。
+   */
+  const [groupDraft, setGroupDraft] = useState<number | null>(null);
+  /** 剛剛分成幾隊幾個人，講一次就好 */
+  const [groupNote, setGroupNote] = useState<string | null>(null);
 
   const [gameKey, setGameKey] = useState<string>("quiz");
   const [name, setName] = useState("");
@@ -189,6 +234,44 @@ export function GamePanel({ eventId }: GamePanelProps) {
     [refresh, refreshTeams, activeId],
   );
 
+  /** 切換分組方式。切到隨機分組時資料庫會順手把入口碼生出來 */
+  const changeGroupMode = useCallback(
+    (session: GameSession, mode: SessionGroupMode) => {
+      setGroupNote(null);
+      void run(async () => {
+        await setSessionGrouping(session.id, mode, session.groupValue);
+        setGroupDraft(null);
+      });
+    },
+    [run],
+  );
+
+  const saveGroupValue = useCallback(
+    (session: GameSession, value: number) => {
+      setGroupNote(null);
+      void run(async () => {
+        await setSessionGrouping(session.id, session.groupMode, value);
+        setGroupDraft(null);
+      });
+    },
+    [run],
+  );
+
+  const shuffle = useCallback(
+    (session: GameSession) => {
+      setGroupNote(null);
+      void run(async () => {
+        const done = await assignTeamsRandomly(session.id);
+        setGroupNote(
+          done.playerCount === 0
+            ? "還沒有人掃碼進來，沒有東西可以分。"
+            : `${done.playerCount} 個人分成了 ${done.teamCount} 隊。`,
+        );
+      });
+    },
+    [run],
+  );
+
   const create = useCallback(
     (e: React.FormEvent) => {
       e.preventDefault();
@@ -265,7 +348,9 @@ export function GamePanel({ eventId }: GamePanelProps) {
           await refreshTeams(session.id);
         } catch (resetError) {
           setError(
-            resetError instanceof Error ? resetError.message : String(resetError),
+            resetError instanceof Error
+              ? resetError.message
+              : String(resetError),
           );
         } finally {
           setBusy(false);
@@ -390,14 +475,19 @@ export function GamePanel({ eventId }: GamePanelProps) {
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void run(() => startRound(active.id, LEAD_IN_MS).then(() => undefined))}
+                onClick={() =>
+                  void run(() =>
+                    startRound(active.id, LEAD_IN_MS).then(() => undefined),
+                  )
+                }
                 className="rounded-lg bg-signal-500 px-5 py-2.5 text-xs font-medium text-ink-950 transition-opacity duration-300 ease-world disabled:opacity-40"
               >
                 開始回合
               </button>
             ) : null}
 
-            {active.gameKey === "ocean-rescue" && active.status === "playing" ? (
+            {active.gameKey === "ocean-rescue" &&
+            active.status === "playing" ? (
               <button
                 type="button"
                 disabled={busy}
@@ -535,6 +625,122 @@ export function GamePanel({ eventId }: GamePanelProps) {
             </div>
           ) : null}
 
+          {/* ---------- 分組（C40）---------- */}
+          <div className="mt-7 border-t border-ink-800 pt-6">
+            <p className="text-xs text-ink-400">分組方式</p>
+            <p className="mt-1 text-xs leading-relaxed text-ink-500">
+              決定大家怎麼進到隊伍裡。改這個不會動到已經進來的人——
+              要重新分的話按底下的「隨機重新分組」。
+            </p>
+
+            <div className="mt-4 space-y-3">
+              {GROUP_MODES.map((mode) => (
+                <label
+                  key={mode.key}
+                  className="flex items-start gap-3 text-sm text-ink-300"
+                >
+                  <input
+                    type="radio"
+                    name={`group-mode-${active.id}`}
+                    checked={active.groupMode === mode.key}
+                    disabled={busy}
+                    onChange={() => changeGroupMode(active, mode.key)}
+                    className="mt-0.5 accent-signal-500"
+                  />
+                  <span>
+                    {mode.label}
+                    <span className="mt-1 block text-xs leading-relaxed text-ink-500">
+                      {mode.hint}
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </div>
+
+            {active.groupMode === "fixed" ? null : (
+              <div className="mt-6 rounded-lg border border-ink-800 bg-ink-950/60 p-5">
+                <label
+                  htmlFor={`group-value-${active.id}`}
+                  className="block text-xs text-ink-400"
+                >
+                  {active.groupMode === "count" ? "要分成幾隊" : "每隊幾個人"}
+                </label>
+                <div className="mt-2 flex flex-wrap items-center gap-3">
+                  <input
+                    id={`group-value-${active.id}`}
+                    type="number"
+                    min={2}
+                    max={50}
+                    value={groupDraft ?? active.groupValue}
+                    disabled={busy}
+                    onChange={(e) =>
+                      setGroupDraft(Number.parseInt(e.target.value, 10) || 2)
+                    }
+                    className="w-24 rounded-lg border border-ink-700 bg-ink-950 px-4 py-2.5 text-sm text-ink-100 outline-none transition-colors duration-300 ease-world focus:border-signal-500"
+                  />
+                  {groupDraft !== null && groupDraft !== active.groupValue ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => saveGroupValue(active, groupDraft)}
+                      className="rounded-lg bg-signal-500 px-5 py-2.5 text-xs font-medium text-ink-950 transition-opacity duration-300 ease-world disabled:opacity-40"
+                    >
+                      儲存
+                    </button>
+                  ) : null}
+                </div>
+
+                {/*
+                  入口碼就是現場要印出來貼在門口或投到螢幕上的那一串。
+                  跟桌卡代碼走同一個網址格式，手機端兩種都認得。
+                */}
+                {active.entryCode ? (
+                  <div className="mt-5 border-t border-ink-800 pt-5">
+                    <p className="text-xs text-ink-400">
+                      整場共用的入口碼（大家掃這一個）
+                    </p>
+                    <div className="mt-3 flex flex-wrap items-center gap-3">
+                      <code className="rounded-lg border border-ink-800 bg-ink-950 px-4 py-2.5 text-lg tracking-[0.3em] text-signal-400">
+                        {active.entryCode}
+                      </code>
+                      <code className="rounded-lg border border-ink-800 bg-ink-950 px-4 py-2.5 text-xs break-all text-ink-400">
+                        {playUrl(
+                          typeof window === "undefined"
+                            ? ""
+                            : window.location.origin,
+                          active.entryCode,
+                        )}
+                      </code>
+                    </div>
+                    <p className="mt-3 text-xs leading-relaxed text-ink-500">
+                      「列印桌卡」那一頁會把這一張單獨印出來，桌卡還是照常印——
+                      兩種代碼都還有效，所以臨時想改回掃桌卡也來得及。
+                    </p>
+                  </div>
+                ) : null}
+
+                <div className="mt-5 flex flex-wrap items-center gap-3 border-t border-ink-800 pt-5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => shuffle(active)}
+                    className="rounded-lg border border-ink-700 px-5 py-2.5 text-xs text-ink-300 transition-colors duration-300 ease-world hover:bg-ink-800 disabled:opacity-40"
+                  >
+                    隨機重新分組
+                  </button>
+                  <span className="text-xs leading-relaxed text-ink-500">
+                    目前 {seated} 人。按下去會把所有人重洗一次，
+                    隊長標記也會清掉。人都到齊之後按一次就好。
+                  </span>
+                </div>
+
+                {groupNote ? (
+                  <p className="mt-4 text-xs text-signal-400">{groupNote}</p>
+                ) : null}
+              </div>
+            )}
+          </div>
+
           {/* 主題：決定四個選項的圖案與整場的配色 */}
           {active.gameKey === "quiz" ? (
             <div className="mt-7 border-t border-ink-800 pt-6">
@@ -667,55 +873,55 @@ export function GamePanel({ eventId }: GamePanelProps) {
 
           {/* 划船設定：全場統一，玩家端只照做 */}
           {active.gameKey === "ocean-rescue" ? (
-          <div className="mt-7 border-t border-ink-800 pt-6">
-            <p className="text-xs text-ink-400">划槳靈敏度</p>
-            <p className="mt-1 text-xs leading-relaxed text-ink-500">
-              全場共用同一個門檻，各隊的划速才有得比。
-              先用手機到 /practice 試划，找到對的那一檔再設在這裡。
-            </p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {(["low", "medium", "high"] as const).map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  disabled={busy}
-                  onClick={() => patchConfig({ sensitivity: value })}
-                  className={
-                    value === rescue.sensitivity
-                      ? "rounded-lg border border-signal-500 bg-signal-900/40 px-4 py-2 text-xs text-ink-100"
-                      : "rounded-lg border border-ink-700 px-4 py-2 text-xs text-ink-400 transition-colors duration-300 ease-world hover:bg-ink-800 disabled:opacity-40"
-                  }
-                >
-                  {SENSITIVITY_LABEL[value]}
-                </button>
-              ))}
-            </div>
-
-            <p className="mt-6 text-xs text-ink-400">一回合多久</p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {DURATION_OPTIONS.map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  disabled={busy}
-                  onClick={() => patchConfig({ durationMs: value })}
-                  className={
-                    value === rescue.durationMs
-                      ? "rounded-lg border border-signal-500 bg-signal-900/40 px-4 py-2 text-xs text-ink-100"
-                      : "rounded-lg border border-ink-700 px-4 py-2 text-xs text-ink-400 transition-colors duration-300 ease-world hover:bg-ink-800 disabled:opacity-40"
-                  }
-                >
-                  {value / 1000} 秒
-                </button>
-              ))}
-            </div>
-
-            {active.status === "playing" ? (
-              <p className="mt-4 text-xs leading-relaxed text-ink-500">
-                回合進行中改設定不會影響已經開始的這一回合，下一回合才生效。
+            <div className="mt-7 border-t border-ink-800 pt-6">
+              <p className="text-xs text-ink-400">划槳靈敏度</p>
+              <p className="mt-1 text-xs leading-relaxed text-ink-500">
+                全場共用同一個門檻，各隊的划速才有得比。 先用手機到 /practice
+                試划，找到對的那一檔再設在這裡。
               </p>
-            ) : null}
-          </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {(["low", "medium", "high"] as const).map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => patchConfig({ sensitivity: value })}
+                    className={
+                      value === rescue.sensitivity
+                        ? "rounded-lg border border-signal-500 bg-signal-900/40 px-4 py-2 text-xs text-ink-100"
+                        : "rounded-lg border border-ink-700 px-4 py-2 text-xs text-ink-400 transition-colors duration-300 ease-world hover:bg-ink-800 disabled:opacity-40"
+                    }
+                  >
+                    {SENSITIVITY_LABEL[value]}
+                  </button>
+                ))}
+              </div>
+
+              <p className="mt-6 text-xs text-ink-400">一回合多久</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {DURATION_OPTIONS.map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => patchConfig({ durationMs: value })}
+                    className={
+                      value === rescue.durationMs
+                        ? "rounded-lg border border-signal-500 bg-signal-900/40 px-4 py-2 text-xs text-ink-100"
+                        : "rounded-lg border border-ink-700 px-4 py-2 text-xs text-ink-400 transition-colors duration-300 ease-world hover:bg-ink-800 disabled:opacity-40"
+                    }
+                  >
+                    {value / 1000} 秒
+                  </button>
+                ))}
+              </div>
+
+              {active.status === "playing" ? (
+                <p className="mt-4 text-xs leading-relaxed text-ink-500">
+                  回合進行中改設定不會影響已經開始的這一回合，下一回合才生效。
+                </p>
+              ) : null}
+            </div>
           ) : null}
 
           {/* 各桌入座狀況 */}
@@ -888,6 +1094,7 @@ export function GamePanel({ eventId }: GamePanelProps) {
         <TableCards
           teams={teams}
           sessionName={active.name}
+          entryCode={active.entryCode}
           onClose={() => setShowCards(false)}
         />
       ) : null}

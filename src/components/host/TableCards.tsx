@@ -20,11 +20,56 @@ import type { Team } from "@/lib/game/types";
 interface TableCardsProps {
   readonly teams: readonly Team[];
   readonly sessionName: string;
+  /**
+   * 整場共用的入口碼（C40）。有值的時候最前面多一張「入口卡」，
+   * 那一張是貼在門口或投到螢幕上的，不是放在桌上的。
+   * 每桌一張 QR 的模式傳空字串。
+   */
+  readonly entryCode?: string;
   readonly onClose: () => void;
 }
 
-export function TableCards({ teams, sessionName, onClose }: TableCardsProps) {
+export function TableCards({
+  teams,
+  sessionName,
+  entryCode = "",
+  onClose,
+}: TableCardsProps) {
   const [qrByTeam, setQrByTeam] = useState<Record<string, string>>({});
+  const [entryQr, setEntryQr] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const build = async () => {
+      // 先讓出同步階段，否則 React 19 會擋下 effect 裡的直接 setState
+      await Promise.resolve();
+      if (cancelled) {
+        return;
+      }
+      if (entryCode === "") {
+        setEntryQr("");
+        return;
+      }
+      try {
+        const svg = await generateQrSvg(
+          playUrl(window.location.origin, entryCode),
+        );
+        if (!cancelled) {
+          setEntryQr(svg);
+        }
+      } catch {
+        if (!cancelled) {
+          setEntryQr("");
+        }
+      }
+    };
+
+    void build();
+    return () => {
+      cancelled = true;
+    };
+  }, [entryCode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -88,7 +133,9 @@ export function TableCards({ teams, sessionName, onClose }: TableCardsProps) {
           continue;
         }
         setExporting(i + 1);
-        downloadTableCard(await renderTableCard(team, sessionName, origin, mode));
+        downloadTableCard(
+          await renderTableCard(team, sessionName, origin, mode),
+        );
         if (i < teams.length - 1) {
           await new Promise((resolve) => setTimeout(resolve, DOWNLOAD_GAP_MS));
         }
@@ -107,7 +154,12 @@ export function TableCards({ teams, sessionName, onClose }: TableCardsProps) {
       setExportError(null);
       try {
         downloadTableCard(
-          await renderTableCard(team, sessionName, window.location.origin, mode),
+          await renderTableCard(
+            team,
+            sessionName,
+            window.location.origin,
+            mode,
+          ),
         );
       } catch (error) {
         setExportError(
@@ -208,6 +260,43 @@ export function TableCards({ teams, sessionName, onClose }: TableCardsProps) {
       </div>
 
       <div className="grid gap-6 px-8 py-8 sm:grid-cols-2 print:gap-4 print:px-0">
+        {/*
+          入口卡（C40）。整場一張，貼門口或投到螢幕上。
+
+          跟桌卡一樣不印出代碼本身：手機上沒有可以打代碼的地方，
+          掃碼是唯一的入口，印一組碼只會讓人拿著紙找不存在的輸入框。
+        */}
+        {entryCode !== "" ? (
+          <div className="table-card flex flex-col items-center rounded-2xl border-2 border-signal-500/60 bg-ink-900 px-6 py-8 text-center print:border-neutral-400 print:bg-white">
+            <p className="text-xs tracking-[0.3em] text-ink-500 uppercase print:text-neutral-500">
+              {sessionName}
+            </p>
+
+            <p className="mt-4 text-4xl font-light text-signal-400 print:text-black">
+              掃我入場
+            </p>
+            <p className="mt-2 text-lg text-ink-200 print:text-neutral-700">
+              不分桌次，掃完會告訴你是第幾隊
+            </p>
+
+            {entryQr ? (
+              <div
+                className="mt-6 w-44 rounded-xl bg-white p-3"
+                dangerouslySetInnerHTML={{ __html: entryQr }}
+              />
+            ) : (
+              <div className="mt-6 aspect-square w-44 rounded-xl bg-ink-800 print:bg-neutral-100" />
+            )}
+
+            <p className="mt-6 text-base text-ink-200 print:text-neutral-700">
+              全場共用這一張
+            </p>
+            <p className="mt-2 text-xs text-ink-500 print:text-neutral-500">
+              用手機相機對準就可以了
+            </p>
+          </div>
+        ) : null}
+
         {teams.map((team) => (
           <div
             key={team.id}

@@ -35,7 +35,21 @@ export interface GameSession {
   readonly teamCount: number;
   readonly playerCount: number;
   readonly createdAt: string;
+  /**
+   * 分組方式（C40）。
+   *
+   *   fixed  每桌一張 QR，掃哪桌就是哪隊
+   *   count  一個入口碼，固定分成幾隊
+   *   size   一個入口碼，每隊固定人數
+   */
+  readonly groupMode: SessionGroupMode;
+  /** count 是隊數，size 是每隊人數 */
+  readonly groupValue: number;
+  /** 整場共用的入口碼。fixed 模式是空字串 */
+  readonly entryCode: string;
 }
+
+export type SessionGroupMode = "fixed" | "count" | "size";
 
 /**
  * 手機在遊戲進行前後輪詢的最小狀態（G1）。

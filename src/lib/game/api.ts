@@ -6,6 +6,7 @@ import type {
   GameSessionStatus,
   JoinedSeat,
   PlayState,
+  SessionGroupMode,
   Team,
   TeamPlayer,
 } from "@/lib/game/types";
@@ -23,6 +24,13 @@ interface SessionRow {
   readonly team_count: number | string | null;
   readonly player_count: number | string | null;
   readonly created_at: string;
+  readonly group_mode: string | null;
+  readonly group_value: number | string | null;
+  readonly entry_code: string | null;
+}
+
+function toGroupMode(value: string | null): SessionGroupMode {
+  return value === "count" || value === "size" ? value : "fixed";
 }
 
 /** bigint 在 PostgREST 是以字串回傳的，一律過一次 Number */
@@ -46,6 +54,9 @@ function toSession(row: SessionRow): GameSession {
     teamCount: Number(row.team_count ?? 0),
     playerCount: Number(row.player_count ?? 0),
     createdAt: row.created_at,
+    groupMode: toGroupMode(row.group_mode ?? null),
+    groupValue: Number(row.group_value ?? 6),
+    entryCode: row.entry_code ?? "",
   };
 }
 
@@ -194,7 +205,9 @@ export async function endRound(sessionId: string): Promise<void> {
 }
 
 /** 手機端輪詢的回合狀態 */
-export async function getPlayState(sessionId: string): Promise<PlayState | null> {
+export async function getPlayState(
+  sessionId: string,
+): Promise<PlayState | null> {
   const supabase = getSupabaseBrowserClient();
   const { data, error } = await supabase.rpc("get_play_state", {
     p_session_id: sessionId,
@@ -296,15 +309,98 @@ export async function renameTeam(teamId: string, name: string): Promise<void> {
   }
 }
 
-/** 以桌卡上的加入碼入座 */
+/**
+ * 設定分組方式（C40）。
+ *
+ * 切到 count / size 時資料庫會順手把入口碼生出來，
+ * 所以這裡回傳的入口碼可能是剛剛才有的。
+ */
+export async function setSessionGrouping(
+  sessionId: string,
+  mode: SessionGroupMode,
+  value: number,
+): Promise<{ readonly entryCode: string }> {
+  const supabase = getSupabaseBrowserClient();
+  const { data, error } = await supabase.rpc("set_session_grouping", {
+    p_session_id: sessionId,
+    p_mode: mode,
+    p_value: value,
+  });
+
+  if (error) {
+    throw new Error(translateGroupingError(error.message));
+  }
+
+  const row = ((data ?? []) as { entry_code: string | null }[])[0];
+  return { entryCode: row?.entry_code ?? "" };
+}
+
+/**
+ * 把已經進來的人整批重新隨機分組（C40）。
+ *
+ * 回傳分成幾隊、總共幾個人，讓後台可以直接寫
+ * 「24 人分成 4 隊」而不是只閃一個「完成」。
+ */
+export async function assignTeamsRandomly(
+  sessionId: string,
+): Promise<{ readonly teamCount: number; readonly playerCount: number }> {
+  const supabase = getSupabaseBrowserClient();
+  const { data, error } = await supabase.rpc("assign_teams_randomly", {
+    p_session_id: sessionId,
+  });
+
+  if (error) {
+    throw new Error(translateGroupingError(error.message));
+  }
+
+  const row = (
+    (data ?? []) as {
+      team_count: number | string;
+      player_count: number | string;
+    }[]
+  )[0];
+
+  return {
+    teamCount: Number(row?.team_count ?? 0),
+    playerCount: Number(row?.player_count ?? 0),
+  };
+}
+
+function translateGroupingError(message: string): string {
+  if (message.includes("NOT_EVENT_HOST")) {
+    return "這不是你的活動。";
+  }
+  if (message.includes("GROUPING_IS_FIXED")) {
+    return "這一場是每桌一張 QR，不需要重新分組。";
+  }
+  if (message.includes("NO_TEAMS")) {
+    return "這一場還沒有隊伍。";
+  }
+  if (
+    message.includes("schema cache") ||
+    message.includes("Could not find the function")
+  ) {
+    return "資料庫還沒有這個功能，請重新執行 setup_all.sql。";
+  }
+  return message;
+}
+
+/**
+ * 入座。
+ *
+ * 手上這一串可能是桌卡上的加入碼，也可能是整場共用的入口碼（C40），
+ * /play/<代碼> 這個網址分不出來。兩種的判斷都在資料庫的 join_any()
+ * 裡面做完，前端只打一次——現場 250 支手機同時掃碼的時候，
+ * 少一次往返是看得出來的。
+ */
 export async function joinGame(
   joinCode: string,
   deviceToken: string,
   displayName: string,
 ): Promise<JoinedSeat> {
   const supabase = getSupabaseBrowserClient();
-  const { data, error } = await supabase.rpc("join_game", {
-    p_join_code: joinCode,
+  const { data, error } = await supabase.rpc("join_any", {
+    p_code: joinCode,
     p_device_token: deviceToken,
     p_display_name: displayName,
   });
@@ -344,11 +440,28 @@ export async function joinGame(
 }
 
 function translateJoinError(message: string): string {
-  if (message.includes("TEAM_NOT_FOUND")) {
-    return "找不到這個桌號代碼。請確認掃的是自己桌上的那張卡。";
+  if (
+    message.includes("TEAM_NOT_FOUND") ||
+    message.includes("ENTRY_NOT_FOUND") ||
+    message.includes("CODE_NOT_FOUND")
+  ) {
+    return "找不到這個代碼。請確認掃的是現場發的那一張。";
   }
   if (message.includes("SESSION_FINISHED")) {
     return "這場遊戲已經結束了。";
+  }
+  if (message.includes("NO_TEAMS")) {
+    return "這場還沒有開好隊伍，請跟主持人說一聲。";
+  }
+  /*
+    資料庫沒裝 C40 的話 join_any 不存在。與其讓玩家看到
+    「schema cache」這種字，不如直接講下一步要做什麼。
+  */
+  if (
+    message.includes("schema cache") ||
+    message.includes("Could not find the function")
+  ) {
+    return "這個網站的資料庫還沒更新，請主持人重新執行 setup_all.sql。";
   }
   return message;
 }

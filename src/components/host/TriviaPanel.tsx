@@ -74,7 +74,7 @@ export function TriviaPanel({ quiz }: TriviaPanelProps) {
   */
   const playUrl = `${publicOrigin(
     typeof window === "undefined" ? "" : window.location.origin,
-  )}/trivia`;
+  )}/trivia/${quiz.slug}`;
 
   const reload = useCallback(async () => {
     const [rows, leaderboard] = await Promise.all([
@@ -216,7 +216,7 @@ export function TriviaPanel({ quiz }: TriviaPanelProps) {
             {playUrl}
           </code>
           <a
-            href="/trivia"
+            href={`/trivia/${quiz.slug}`}
             target="_blank"
             rel="noreferrer"
             className={BTN}

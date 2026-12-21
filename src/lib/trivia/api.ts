@@ -50,6 +50,15 @@ function translateRpcError(message: string): string {
   if (message.includes("NOT_SIGNED_IN")) {
     return "請先登入。";
   }
+  if (message.includes("SLUG_TAKEN")) {
+    return "這個網址名稱已經有人用了,換一個。";
+  }
+  if (message.includes("BAD_SLUG")) {
+    return "網址名稱只能用小寫英文、數字與連字號,至少三個字,而且不能用 host、admin 這類保留字。";
+  }
+  if (message.includes("TOO_MANY_QUIZZES")) {
+    return "一個帳號最多 20 個遊戲間。刪掉用不到的再建新的。";
+  }
   if (message.includes("RUN_NOT_FOUND")) {
     return "這一輪已經失效了，請重新開始。";
   }
@@ -317,23 +326,93 @@ export async function getTriviaStanding(
 export interface TriviaQuiz {
   readonly id: string;
   readonly slug: string;
-  /** 這份測驗是不是我建立的。不是的話後台一律唯讀 */
-  readonly isMine: boolean;
   readonly config: TriviaConfig;
 }
 
-/**
- * 取得（必要時建立）這份測驗。
- *
- * 第一個登入後台的人成為擁有者。這是一個私人部署的平台，
- * 不是公開註冊的服務，所以「先到先得」是夠用的——
- * 而且它只發生一次。
- */
-export async function ensureTriviaQuiz(
-  slug: string = DEFAULT_SLUG,
-): Promise<TriviaQuiz> {
+/** 後台清單上的一列 */
+export interface TriviaQuizSummary {
+  readonly id: string;
+  readonly slug: string;
+  readonly title: string;
+  readonly isOpen: boolean;
+  readonly questionTotal: number;
+  readonly playerCount: number;
+  readonly createdAt: string;
+}
+
+/** 我建立的那幾間,最新的排前面 */
+export async function listMyTriviaQuizzes(): Promise<TriviaQuizSummary[]> {
   const supabase = getSupabaseBrowserClient();
-  const { data, error } = await supabase.rpc("ensure_trivia_quiz", {
+  const { data, error } = await supabase.rpc("list_my_trivia_quizzes");
+
+  if (error) {
+    throw new Error(translateRpcError(error.message));
+  }
+
+  return (
+    (data ?? []) as {
+      id: string;
+      slug: string;
+      title: string;
+      is_open: boolean;
+      question_total: number | string;
+      player_count: number | string;
+      created_at: string;
+    }[]
+  ).map((row) => ({
+    id: row.id,
+    slug: row.slug,
+    title: row.title,
+    isOpen: row.is_open,
+    questionTotal: toNumber(row.question_total),
+    playerCount: toNumber(row.player_count),
+    createdAt: row.created_at,
+  }));
+}
+
+/**
+ * 建立一間新的遊戲間。
+ *
+ * slug 就是網址上那一段,主持人自己取。取好之後整個網址就固定了,
+ * 所以建立的當下要讓他看清楚自己打了什麼。
+ */
+export async function createTriviaQuiz(
+  slug: string,
+  title: string,
+): Promise<void> {
+  const supabase = getSupabaseBrowserClient();
+  const { error } = await supabase.rpc("create_trivia_quiz", {
+    p_slug: slug,
+    p_title: title,
+  });
+
+  if (error) {
+    throw new Error(translateRpcError(error.message));
+  }
+}
+
+export async function deleteTriviaQuiz(
+  quizId: string,
+  confirmSlug: string,
+): Promise<void> {
+  const supabase = getSupabaseBrowserClient();
+  const { error } = await supabase.rpc("delete_trivia_quiz", {
+    p_quiz_id: quizId,
+    p_confirm: confirmSlug,
+  });
+
+  if (error) {
+    if (error.message.includes("NAME_MISMATCH")) {
+      throw new Error("網址名稱不符,沒有刪除任何東西。");
+    }
+    throw new Error(translateRpcError(error.message));
+  }
+}
+
+/** 打開其中一間來編輯。不是自己的會拿到 null */
+export async function getTriviaQuiz(slug: string): Promise<TriviaQuiz | null> {
+  const supabase = getSupabaseBrowserClient();
+  const { data, error } = await supabase.rpc("get_trivia_quiz", {
     p_slug: slug,
   });
 
@@ -344,7 +423,6 @@ export async function ensureTriviaQuiz(
   const row = ((data ?? []) as {
     id: string;
     slug: string;
-    is_mine: boolean;
     title: string;
     intro: string;
     bgm_url: string;
@@ -353,13 +431,12 @@ export async function ensureTriviaQuiz(
   }[])[0];
 
   if (!row) {
-    throw new Error("建立測驗失敗，請重新整理再試一次。");
+    return null;
   }
 
   return {
     id: row.id,
     slug: row.slug,
-    isMine: row.is_mine,
     config: parseTriviaConfig({
       title: row.title,
       intro: row.intro,

@@ -47,6 +47,9 @@ import {
 } from "../src/lib/cookie/crop.ts";
 import { buildZip, crc32, safeFileName } from "../src/lib/zip.ts";
 import {
+  TRIVIA_RESERVED_SLUGS, triviaSlugIsValid, triviaSlugProblem,
+} from "../src/lib/trivia/slug.ts";
+import {
   TRIVIA_FLOOR_RATIO, triviaPoints,
 } from "../src/lib/trivia/types.ts";
 import {
@@ -1932,6 +1935,66 @@ console.log("\n影片網址（T1）");
       (out.startsWith("https://www.youtube-nocookie.com/embed/") ||
        out.startsWith("https://player.vimeo.com/video/"));
   })());
+}
+
+console.log("\n遊戲間的網址名稱（T2）");
+{
+  /*
+    這一組字串就是前端與資料庫的合約。
+
+    同一份規則在兩個地方各存在一次:這裡,以及 SQL 的
+    trivia_slug_is_valid()。兩份不一致會造成最糟的情況——
+    畫面說這個名字可以,按下去卻被拒絕。
+
+    下面這張表同時餵給兩邊:這裡跑 TypeScript 那一份,
+    另外有一支指令把同一張表餵給資料庫比對。
+  */
+  const CASES: readonly (readonly [string, boolean])[] = [
+    ["my-quiz", true],
+    ["quiz2026", true],
+    ["abc", true],
+    ["a-b-c", true],
+    ["main", true],
+    ["a".repeat(40), true],
+    ["ab", false],
+    ["a", false],
+    ["", false],
+    ["ABC", false],
+    ["My-Quiz", false],
+    ["my quiz", false],
+    ["-abc", false],
+    ["abc-", false],
+    ["my_quiz", false],
+    ["my.quiz", false],
+    ["測驗", false],
+    ["a".repeat(41), false],
+    ["host", false],
+    ["admin", false],
+    ["trivia", false],
+    ["api", false],
+  ];
+
+  for (const [slug, expected] of CASES) {
+    const shown = slug === "" ? "（空字串）" : slug.length > 14 ? `${slug.slice(0, 12)}…` : slug;
+    ok(`${shown} ${expected ? "可以用" : "不能用"}`,
+      triviaSlugIsValid(slug) === expected);
+  }
+
+  // 空字串時不要先紅一片,但也不是「可以用」
+  ok("還沒打字時不顯示錯誤", triviaSlugProblem("") === null);
+  ok("空字串不算合法", !triviaSlugIsValid(""));
+  ok("不合法的一定有訊息可以顯示",
+    CASES.filter(([slug, okay]) => !okay && slug !== "")
+      .every(([slug]) => triviaSlugProblem(slug) !== null));
+  ok("合法的不會冒出錯誤訊息",
+    CASES.filter(([, okay]) => okay)
+      .every(([slug]) => triviaSlugProblem(slug) === null));
+
+  // 保留字清單本身不能有重複或大寫,否則比對會漏
+  ok("保留字沒有重複",
+    new Set(TRIVIA_RESERVED_SLUGS).size === TRIVIA_RESERVED_SLUGS.length);
+  ok("保留字全是小寫",
+    TRIVIA_RESERVED_SLUGS.every((slug) => slug === slug.toLowerCase()));
 }
 
 console.log(failed === 0 ? "\n全部通過" : `\n有 ${failed} 項失敗`);

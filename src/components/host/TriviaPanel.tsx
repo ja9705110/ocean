@@ -32,6 +32,7 @@ import {
 } from "@/lib/trivia/grouping";
 import {
   NEW_TRIVIA_QUESTION,
+  TRIVIA_CORRECT_MAX,
   type TriviaGroupRow,
   type TriviaLeaderboardRow,
   type TriviaQuestionInput,
@@ -538,14 +539,18 @@ export function TriviaPanel({ quiz }: TriviaPanelProps) {
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <p className="text-xs text-ink-500">
-                    第 {q.ordinal} 題 ｜ {q.seconds} 秒 ｜ {q.points} 分
+                    第 {q.ordinal} 題 ｜ {q.multi ? "複選" : "單選"} ｜{" "}
+                    {q.seconds} 秒 ｜ {q.points} 分
                     {q.answerCount > 0
                       ? ` ｜ 已經有 ${q.answerCount} 人答過`
                       : ""}
                   </p>
                   <p className="mt-2 text-sm text-ink-200">{q.prompt}</p>
                   <p className="mt-2 text-xs text-signal-400">
-                    正解：{"ABCD"[q.correctIndex]}　{q.options[q.correctIndex]}
+                    正解：
+                    {q.correctIndexes
+                      .map((i) => `${"ABCD"[i]} ${q.options[i] ?? ""}`)
+                      .join("　／　")}
                   </p>
                 </div>
                 <div className="flex shrink-0 gap-2">
@@ -939,18 +944,77 @@ function QuestionEditor({
         className={FIELD}
       />
 
+      {/*
+        單選／複選的切換。
+
+        放在選項上面而不是下面：主持人要先決定這一題是哪一種，
+        才知道左邊那一排要點一個還是點好幾個。
+      */}
+      <label className="mt-5 flex items-start gap-3 text-sm text-ink-300">
+        <input
+          type="checkbox"
+          checked={draft.multi}
+          disabled={busy}
+          onChange={(e) => {
+            const multi = e.target.checked;
+            onChange({
+              ...draft,
+              multi,
+              // 從複選切回單選時只留第一個正解，否則存檔會被伺服器打回來
+              correctIndexes: multi
+                ? draft.correctIndexes
+                : draft.correctIndexes.slice(0, 1),
+            });
+          }}
+          className="mt-0.5 accent-signal-500"
+        />
+        <span>
+          這一題是複選題
+          <span className="mt-1 block text-xs leading-relaxed text-ink-500">
+            正解最多 {TRIVIA_CORRECT_MAX} 個。玩的人會看到方框、勾完要按送出。
+            選錯一個會抵銷一個選對的，所以全部都勾拿不到分數。
+          </span>
+        </span>
+      </label>
+
       <p className="mt-5 text-xs text-ink-400">
-        四個選項（點左邊的圓圈選出正解）
+        四個選項（
+        {draft.multi
+          ? `勾出正解，最多 ${TRIVIA_CORRECT_MAX} 個`
+          : "點左邊的圓圈選出正解"}
+        ）
       </p>
       <div className="mt-2 space-y-2">
         {draft.options.map((option, index) => (
           <label key={index} className="flex items-center gap-3">
             <input
-              type="radio"
+              type={draft.multi ? "checkbox" : "radio"}
               name="correct"
-              checked={draft.correctIndex === index}
+              checked={draft.correctIndexes.includes(index)}
               disabled={busy}
-              onChange={() => onChange({ ...draft, correctIndex: index })}
+              onChange={() =>
+                onChange({
+                  ...draft,
+                  correctIndexes: draft.multi
+                    ? draft.correctIndexes.includes(index)
+                      ? draft.correctIndexes.filter((i) => i !== index)
+                      : /*
+                          已經滿兩個就把最早選的那個擠掉，而不是不理他。
+
+                          按了沒反應的話，主持人會以為壞掉而一直按；
+                          擠掉舊的至少看得出來「只能兩個」。
+                        */
+                        [
+                          ...draft.correctIndexes.slice(
+                            draft.correctIndexes.length >= TRIVIA_CORRECT_MAX
+                              ? 1
+                              : 0,
+                          ),
+                          index,
+                        ].sort((a, b) => a - b)
+                    : [index],
+                })
+              }
               className="accent-signal-500"
             />
             <span className="w-4 text-xs text-ink-500">{"ABCD"[index]}</span>

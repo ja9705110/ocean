@@ -71,6 +71,9 @@ import {
   clampGroupValue, describeGrouping, expectedGroupCount, groupLabel,
   GROUP_VALUE_DEFAULT, GROUP_VALUE_MAX, GROUP_VALUE_MIN, parseGroupMode,
 } from "../src/lib/trivia/grouping.ts";
+import {
+  TRIVIA_CORRECT_MAX, triviaPointsFor, triviaScoreRatio, triviaSpeedFactor,
+} from "../src/lib/trivia/types.ts";
 
 let failed = 0;
 function ok(name: string, cond: boolean, extra = "") {
@@ -2085,6 +2088,113 @@ console.log("\n遊戲間的網址名稱（T2）");
       describeGrouping("count", 6),
       describeGrouping("size", 6),
     ]).size === 3);
+}
+
+// ============================================================
+// 測驗的複選題（T5）
+// ============================================================
+{
+  console.log("\n測驗複選題");
+
+  const ratio = triviaScoreRatio;
+
+  /*
+    這一組就是「答對幾個算幾個」的定義，而且要跟資料庫的
+    trivia_score_ratio() 完全一致。SQL 那邊有同一組案例在守。
+
+    最重要的是「全選＝0 分」：沒有扣掉選錯的那一項，
+    四個全勾必定滿分，題目就白出了，而現場一定會有人試。
+  */
+  ok("全對 → 滿分", ratio([0, 2], [0, 2]) === 1);
+  ok("只對一個 → 一半", ratio([0, 2], [0]) === 0.5);
+  ok("對一個錯一個 → 0", ratio([0, 2], [0, 1]) === 0);
+  ok("四個全選 → 0", ratio([0, 2], [0, 1, 2, 3]) === 0);
+  ok("全選錯的 → 0", ratio([0, 2], [1, 3]) === 0);
+  ok("什麼都沒選 → 0", ratio([0, 2], []) === 0);
+  ok("兩對一錯 → 一半", ratio([0, 2], [0, 2, 1]) === 0.5);
+  ok("三個正解全中 → 滿分", ratio([0, 1, 2], [0, 1, 2]) === 1);
+  ok("正解上限是 2", TRIVIA_CORRECT_MAX === 2);
+  ok("比例不會變成負數", ratio([0], [1, 2, 3]) === 0);
+  ok("沒有正解時是 0", ratio([], [0]) === 0);
+
+  // 單選題：行為必須跟 T5 之前一模一樣
+  ok("單選答對 → 滿分", ratio([1], [1]) === 1);
+  ok("單選答錯 → 0", ratio([1], [2]) === 0);
+  ok("單選沒答 → 0", ratio([1], []) === 0);
+
+  /*
+    重複勾同一個選項不該多拿分。
+
+    資料庫那邊是直接擋下來（trivia_indexes_ok），前端這邊
+    用 Set 去重，所以就算真的送了重複值也只算一次。
+    兩邊的防線不一樣，但結論要一樣。
+  */
+  ok("重複勾同一個只算一次", ratio([0, 2], [0, 0, 0]) === 0.5);
+
+  // 速度倍率：拆出來之後，單選題的分數不能有任何變化
+  {
+    let bad = 0;
+    for (const base of [500, 1000, 2000]) {
+      for (const limit of [5000, 10000, 20000]) {
+        for (const e of [0, 1, 250, 1000, limit / 2, limit - 1, limit, limit + 1]) {
+          const viaRatio = triviaPointsFor(base, e, limit, 1);
+          const viaOld = triviaPoints(base, e, limit, true);
+          if (viaRatio !== viaOld) { bad += 1; }
+        }
+      }
+    }
+    ok("單選題 72 種組合的分數跟改版前完全一致", bad === 0, `差了 ${bad} 種`);
+  }
+
+  ok("秒答滿分", triviaPointsFor(1000, 0, 10000, 1) === 1000);
+  ok("用一半時間 700", triviaPointsFor(1000, 5000, 10000, 1) === 700);
+  ok("壓線 400", triviaPointsFor(1000, 10000, 10000, 1) === 400);
+  ok("超時 0", triviaPointsFor(1000, 12000, 10000, 1) === 0);
+  ok("對一半拿一半", triviaPointsFor(1000, 0, 10000, 0.5) === 500);
+  ok("比例 0 就沒分", triviaPointsFor(1000, 0, 10000, 0) === 0);
+  ok("負的比例也不給分", triviaPointsFor(1000, 0, 10000, -1) === 0);
+
+  ok("速度倍率上限是 1", triviaSpeedFactor(0, 10000) === 1);
+  ok("速度倍率下限是 0.4", Math.abs(triviaSpeedFactor(10000, 10000) - 0.4) < 1e-9);
+  ok("超時速度倍率 0", triviaSpeedFactor(10001, 10000) === 0);
+  ok("沒有時間限制時 0", triviaSpeedFactor(0, 0) === 0);
+
+  /*
+    全選永遠拿不到分數——這一條單獨再驗一次，
+    因為它是整個複選題設計裡唯一一條「不能被改壞」的性質。
+  */
+  {
+    const all = [0, 1, 2, 3];
+    let bad = 0;
+    // 正解上限之內的每一種組合
+    const sets: number[][] = [];
+    for (let a = 0; a < 4; a += 1) {
+      sets.push([a]);
+      for (let b = a + 1; b < 4; b += 1) { sets.push([a, b]); }
+    }
+    for (const correct of sets) {
+      if (triviaPointsFor(1000, 0, 10000, ratio(correct, all)) !== 0) { bad += 1; }
+    }
+    ok(`不管正解是哪幾個，全選一律 0 分（${sets.length} 種組合）`,
+      bad === 0, `破了 ${bad} 種`);
+
+    /*
+      上限放寬就會破功——把這件事寫成測試，
+      免得以後有人覺得「改成三個應該沒差」。
+    */
+    ok("正解若放寬到三個，全選就會拿到分數（所以上限不能動）",
+      ratio([0, 1, 2], all) > 0);
+  }
+
+  // 只要漏掉任何一個正解，就拿不到滿分
+  {
+    let bad = 0;
+    const correct = [0, 1];
+    for (const chosen of [[0], [1], [], [2], [3]]) {
+      if (ratio(correct, chosen) >= 1) { bad += 1; }
+    }
+    ok("漏掉任何一個正解都拿不到滿分", bad === 0, `破了 ${bad} 種`);
+  }
 }
 
 console.log(failed === 0 ? "\n全部通過" : `\n有 ${failed} 項失敗`);

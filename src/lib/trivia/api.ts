@@ -94,18 +94,20 @@ export async function getTriviaIntro(
     throw new Error(translateRpcError(error.message));
   }
 
-  const row = ((data ?? []) as {
-    quiz_id: string;
-    title: string;
-    intro: string;
-    bgm_url: string;
-    is_open: boolean;
-    ending: unknown;
-    question_total: number | string;
-    player_count: number | string;
-    group_mode: string;
-    group_value: number | string;
-  }[])[0];
+  const row = (
+    (data ?? []) as {
+      quiz_id: string;
+      title: string;
+      intro: string;
+      bgm_url: string;
+      is_open: boolean;
+      ending: unknown;
+      question_total: number | string;
+      player_count: number | string;
+      group_mode: string;
+      group_value: number | string;
+    }[]
+  )[0];
 
   if (!row) {
     return null;
@@ -152,11 +154,13 @@ export async function startTriviaRun(
     throw new Error(translateRpcError(error.message));
   }
 
-  const row = ((data ?? []) as {
-    run_id: string;
-    question_total: number;
-    group_no: number | string | null;
-  }[])[0];
+  const row = (
+    (data ?? []) as {
+      run_id: string;
+      question_total: number;
+      group_no: number | string | null;
+    }[]
+  )[0];
   if (!row) {
     throw new Error("開始失敗，請再試一次。");
   }
@@ -186,16 +190,20 @@ export async function nextTriviaQuestion(
     throw new Error(translateRpcError(error.message));
   }
 
-  const row = ((data ?? []) as {
-    ordinal: number;
-    total: number;
-    prompt: string;
-    options: string[];
-    seconds: number;
-    points: number;
-    served_at_ms: number | string;
-    server_ms: number | string;
-  }[])[0];
+  const row = (
+    (data ?? []) as {
+      ordinal: number;
+      total: number;
+      prompt: string;
+      options: string[];
+      seconds: number;
+      points: number;
+      served_at_ms: number | string;
+      server_ms: number | string;
+      multi: boolean | null;
+      correct_total: number | string | null;
+    }[]
+  )[0];
 
   if (!row) {
     return null;
@@ -210,41 +218,57 @@ export async function nextTriviaQuestion(
     points: toNumber(row.points, 1000),
     servedAtMs: toNumber(row.served_at_ms),
     serverMs: toNumber(row.server_ms),
+    multi: row.multi === true,
+    correctTotal: toNumber(row.correct_total, 1),
   };
 }
 
+/**
+ * 送出這一題的答案。
+ *
+ * 單選題送一個元素的陣列，複選題送勾起來的那幾個，
+ * 沒作答（時間到）送空陣列。計分與正解一律由伺服器決定。
+ */
 export async function submitTriviaAnswer(
   runId: string,
   deviceToken: string,
-  choiceIndex: number,
+  choiceIndexes: readonly number[],
 ): Promise<TriviaOutcome> {
   const supabase = getSupabaseBrowserClient();
   const { data, error } = await supabase.rpc("submit_trivia_answer", {
     p_run_id: runId,
     p_device_token: deviceToken,
-    p_choice_index: choiceIndex,
+    p_choice_indexes: [...choiceIndexes],
   });
 
   if (error) {
     throw new Error(translateRpcError(error.message));
   }
 
-  const row = ((data ?? []) as {
-    is_correct: boolean;
-    correct_index: number;
-    points: number;
-    explanation: string;
-    total_points: number;
-    is_last: boolean;
-  }[])[0];
+  const row = (
+    (data ?? []) as {
+      is_correct: boolean;
+      correct_indexes: number[] | null;
+      hit_count: number | string | null;
+      correct_total: number | string | null;
+      points: number;
+      explanation: string;
+      total_points: number;
+      is_last: boolean;
+    }[]
+  )[0];
 
   if (!row) {
     throw new Error("這一題送不出去，請再試一次。");
   }
 
+  const correctIndexes = row.correct_indexes ?? [];
+
   return {
     correct: row.is_correct,
-    correctIndex: toNumber(row.correct_index),
+    correctIndexes,
+    hitCount: toNumber(row.hit_count),
+    correctTotal: toNumber(row.correct_total, correctIndexes.length),
     points: toNumber(row.points),
     explanation: row.explanation ?? "",
     totalPoints: toNumber(row.total_points),
@@ -348,14 +372,16 @@ export async function getTriviaStanding(
     throw new Error(translateRpcError(error.message));
   }
 
-  const row = ((data ?? []) as {
-    rank: number;
-    player_count: number;
-    total_points: number;
-    correct_count: number;
-    total_ms: number | string;
-    nickname: string;
-  }[])[0];
+  const row = (
+    (data ?? []) as {
+      rank: number;
+      player_count: number;
+      total_points: number;
+      correct_count: number;
+      total_ms: number | string;
+      nickname: string;
+    }[]
+  )[0];
 
   if (!row) {
     return null;
@@ -472,17 +498,19 @@ export async function getTriviaQuiz(slug: string): Promise<TriviaQuiz | null> {
     throw new Error(translateRpcError(error.message));
   }
 
-  const row = ((data ?? []) as {
-    id: string;
-    slug: string;
-    title: string;
-    intro: string;
-    bgm_url: string;
-    is_open: boolean;
-    ending: unknown;
-    group_mode: string;
-    group_value: number | string;
-  }[])[0];
+  const row = (
+    (data ?? []) as {
+      id: string;
+      slug: string;
+      title: string;
+      intro: string;
+      bgm_url: string;
+      is_open: boolean;
+      ending: unknown;
+      group_mode: string;
+      group_value: number | string;
+    }[]
+  )[0];
 
   if (!row) {
     return null;
@@ -587,7 +615,8 @@ export async function listTriviaQuestions(
       ordinal: number;
       prompt: string;
       options: string[];
-      correct_index: number;
+      correct_indexes: number[] | null;
+      multi: boolean | null;
       explanation: string;
       seconds: number;
       points: number;
@@ -598,7 +627,9 @@ export async function listTriviaQuestions(
     ordinal: row.ordinal,
     prompt: row.prompt,
     options: row.options,
-    correctIndex: row.correct_index,
+    // 舊資料若還沒搬完，至少讓後台開得起來而不是整頁壞掉
+    correctIndexes: row.correct_indexes ?? [0],
+    multi: row.multi === true,
     explanation: row.explanation ?? "",
     seconds: row.seconds,
     points: row.points,
@@ -616,10 +647,11 @@ export async function saveTriviaQuestion(
     p_question_id: input.id,
     p_prompt: input.prompt,
     p_options: input.options,
-    p_correct_index: input.correctIndex,
+    p_correct_indexes: [...input.correctIndexes],
     p_explanation: input.explanation,
     p_seconds: input.seconds,
     p_points: input.points,
+    p_multi: input.multi,
   });
 
   if (error) {

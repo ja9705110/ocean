@@ -21,7 +21,6 @@ import { endingIsEmpty } from "@/lib/trivia/ending";
 import { groupLabel } from "@/lib/trivia/grouping";
 import {
   NICKNAME_MAX,
-  TRIVIA_NO_ANSWER,
   triviaPoints,
   type TriviaGroupRow,
   type TriviaLeaderboardRow,
@@ -70,7 +69,8 @@ export function TriviaPlay({ slug = DEFAULT_SLUG }: TriviaPlayProps = {}) {
   const [runId, setRunId] = useState<string | null>(null);
   const [question, setQuestion] = useState<TriviaQuestion | null>(null);
   const [outcome, setOutcome] = useState<TriviaOutcome | null>(null);
-  const [picked, setPicked] = useState<number | null>(null);
+  /** 這一題勾了哪幾個。單選題永遠是 0 或 1 個 */
+  const [picked, setPicked] = useState<readonly number[]>([]);
 
   const [standing, setStanding] = useState<TriviaStanding | null>(null);
   const [board, setBoard] = useState<TriviaLeaderboardRow[]>([]);
@@ -136,7 +136,7 @@ export function TriviaPlay({ slug = DEFAULT_SLUG }: TriviaPlayProps = {}) {
     setOffset(next.serverMs - Date.now());
     sentRef.current = false;
     setQuestion(next);
-    setPicked(null);
+    setPicked([]);
     setOutcome(null);
     setPhase("question");
     setTick(Date.now());
@@ -174,25 +174,24 @@ export function TriviaPlay({ slug = DEFAULT_SLUG }: TriviaPlayProps = {}) {
   }, [slug, nickname, loadQuestion]);
 
   const answer = useCallback(
-    async (choice: number) => {
+    async (choices: readonly number[]) => {
       if (runId === null || sentRef.current) {
         return;
       }
       sentRef.current = true;
-      setPicked(choice);
+      setPicked(choices);
       setBusy(true);
       try {
         const result = await submitTriviaAnswer(
           runId,
           deviceRef.current,
-          choice,
+          choices,
         );
         setOutcome(result);
         setPhase("reveal");
       } catch (e) {
         // 送不出去就把閘門打開，讓他再按一次
         sentRef.current = false;
-        setPicked(null);
         setError(e instanceof Error ? e.message : String(e));
       } finally {
         setBusy(false);
@@ -200,6 +199,20 @@ export function TriviaPlay({ slug = DEFAULT_SLUG }: TriviaPlayProps = {}) {
     },
     [runId],
   );
+
+  /**
+   * 勾選／取消一個選項（複選題用）。
+   *
+   * 單選題不會走到這裡——那邊點下去就直接送出，
+   * 保留原本「一下就過」的節奏。
+   */
+  const toggle = useCallback((index: number) => {
+    setPicked((current) =>
+      current.includes(index)
+        ? current.filter((i) => i !== index)
+        : [...current, index].sort((a, b) => a - b),
+    );
+  }, []);
 
   const advance = useCallback(async () => {
     if (runId === null) {
@@ -237,7 +250,8 @@ export function TriviaPlay({ slug = DEFAULT_SLUG }: TriviaPlayProps = {}) {
   */
   useEffect(() => {
     if (phase === "question" && leftMs <= 0 && !sentRef.current) {
-      void answer(TRIVIA_NO_ANSWER);
+      // 空陣列＝沒作答。伺服器算 0 分
+      void answer([]);
     }
   }, [phase, leftMs, answer]);
 
@@ -282,7 +296,9 @@ export function TriviaPlay({ slug = DEFAULT_SLUG }: TriviaPlayProps = {}) {
             livePoints={livePoints}
             picked={picked}
             busy={busy}
-            onPick={(index) => void answer(index)}
+            onPick={(index) => void answer([index])}
+            onToggle={toggle}
+            onSubmit={() => void answer(picked)}
           />
         ) : phase === "reveal" && question && outcome ? (
           <Reveal
@@ -454,17 +470,26 @@ function Question({
   picked,
   busy,
   onPick,
+  onToggle,
+  onSubmit,
 }: {
   readonly question: TriviaQuestion;
   readonly secondsLeft: number;
   readonly progress: number;
   readonly livePoints: number;
-  readonly picked: number | null;
+  readonly picked: readonly number[];
   readonly busy: boolean;
   readonly onPick: (index: number) => void;
+  readonly onToggle: (index: number) => void;
+  readonly onSubmit: () => void;
 }) {
   // 剩不到四分之一就轉紅，讓人用餘光也知道要快了
   const urgent = progress <= 0.25;
+  /*
+    單選題點下去就送出，所以一旦有選擇就要把按鈕鎖起來。
+    複選題相反：按送出之前都還能改。
+  */
+  const locked = !question.multi && picked.length > 0;
 
   return (
     <div className={SHELL}>
@@ -501,24 +526,69 @@ function Question({
         {question.prompt}
       </h2>
 
+      {/*
+        複選題一定要先講清楚。不講的話大家會照單選的習慣點一個就等，
+        結果時間到只拿到一半的分數，而且會覺得是系統壞了。
+      */}
+      {question.multi ? (
+        <p className="mt-3 rounded-lg border border-[#f2c063]/40 bg-[#f2c063]/10 px-4 py-2.5 text-sm text-[#f2c063]">
+          複選題 ── 選 {question.correctTotal} 個，選完要按下面的送出
+        </p>
+      ) : null}
+
       <div className="mt-7 space-y-3">
-        {question.options.map((option, index) => (
-          <button
-            key={index}
-            type="button"
-            disabled={busy || picked !== null}
-            onClick={() => onPick(index)}
-            className={`w-full rounded-xl border px-5 py-4 text-left text-base leading-relaxed transition-colors duration-200 ${
-              picked === index
-                ? "border-[#f2c063] bg-[#f2c063]/15 text-[#ffeccb]"
-                : "border-[#1d3a63] bg-[#08152b] text-[#cfe4ff] active:border-[#f2c063]"
-            } disabled:opacity-60`}
-          >
-            <span className="mr-3 text-xs text-[#7fa0c8]">{"ABCD"[index]}</span>
-            {option}
-          </button>
-        ))}
+        {question.options.map((option, index) => {
+          const chosen = picked.includes(index);
+          return (
+            <button
+              key={index}
+              type="button"
+              disabled={busy || locked}
+              onClick={() => (question.multi ? onToggle(index) : onPick(index))}
+              className={`w-full rounded-xl border px-5 py-4 text-left text-base leading-relaxed transition-colors duration-200 ${
+                chosen
+                  ? "border-[#f2c063] bg-[#f2c063]/15 text-[#ffeccb]"
+                  : "border-[#1d3a63] bg-[#08152b] text-[#cfe4ff] active:border-[#f2c063]"
+              } disabled:opacity-60`}
+            >
+              {/*
+                複選題用方框、單選題用原本的字母。
+                形狀不一樣，不用讀說明也知道這題可以多選。
+              */}
+              {question.multi ? (
+                <span
+                  className={`mr-3 inline-block h-4 w-4 shrink-0 rounded border align-[-2px] ${
+                    chosen
+                      ? "border-[#f2c063] bg-[#f2c063]"
+                      : "border-[#3c5f91]"
+                  }`}
+                />
+              ) : (
+                <span className="mr-3 text-xs text-[#7fa0c8]">
+                  {"ABCD"[index]}
+                </span>
+              )}
+              {option}
+            </button>
+          );
+        })}
       </div>
+
+      {question.multi ? (
+        <>
+          <button
+            type="button"
+            disabled={busy || picked.length === 0}
+            onClick={onSubmit}
+            className="mt-6 w-full rounded-lg bg-[#f2c063] py-3.5 text-base font-medium text-[#08152b] transition-opacity duration-300 disabled:opacity-30"
+          >
+            送出（已選 {picked.length} 個）
+          </button>
+          <p className="mt-3 text-center text-[0.7rem] leading-relaxed text-[#4a6c9a]">
+            選錯會扣掉選對的，所以全部都勾不會拿到分數。
+          </p>
+        </>
+      ) : null}
     </div>
   );
 }
@@ -536,22 +606,43 @@ function Reveal({
 }: {
   readonly question: TriviaQuestion;
   readonly outcome: TriviaOutcome;
-  readonly picked: number | null;
+  readonly picked: readonly number[];
   readonly busy: boolean;
   readonly onNext: () => void;
 }) {
-  const noAnswer = picked === null || picked === TRIVIA_NO_ANSWER;
+  const noAnswer = picked.length === 0;
+  /*
+    複選題有第三種結果：對了一部分。
+    把它寫成「答對了／答錯了」兩種的話，拿到一半分數的人
+    會看到紅色的「答錯了」配上一個正的分數，自相矛盾。
+  */
+  const partial = !outcome.correct && outcome.points > 0;
 
   return (
     <div className={SHELL}>
       <div className="pt-4 text-center">
         <p
           className={`text-3xl font-medium ${
-            outcome.correct ? "text-[#7fd4a8]" : "text-[#ff9b7a]"
+            outcome.correct
+              ? "text-[#7fd4a8]"
+              : partial
+                ? "text-[#f2c063]"
+                : "text-[#ff9b7a]"
           }`}
         >
-          {outcome.correct ? "答對了" : noAnswer ? "時間到" : "答錯了"}
+          {outcome.correct
+            ? "答對了"
+            : noAnswer
+              ? "時間到"
+              : partial
+                ? "對了一部分"
+                : "答錯了"}
         </p>
+        {question.multi && !noAnswer ? (
+          <p className="mt-2 text-sm text-[#9fbde0] tabular-nums">
+            選對 {outcome.hitCount} 個 ／ 共 {outcome.correctTotal} 個正解
+          </p>
+        ) : null}
         <p className="mt-2 text-sm text-[#9fbde0] tabular-nums">
           這一題 <span className="text-[#f2c063]">+{outcome.points}</span> 分
           　｜　目前 {outcome.totalPoints} 分
@@ -560,8 +651,8 @@ function Reveal({
 
       <div className="mt-7 space-y-3">
         {question.options.map((option, index) => {
-          const isAnswer = index === outcome.correctIndex;
-          const isMine = index === picked;
+          const isAnswer = outcome.correctIndexes.includes(index);
+          const isMine = picked.includes(index);
           return (
             <div
               key={index}
@@ -575,8 +666,18 @@ function Reveal({
             >
               <span className="mr-3 text-xs opacity-70">{"ABCD"[index]}</span>
               {option}
-              {isAnswer ? (
-                <span className="ml-2 text-xs text-[#7fd4a8]">正解</span>
+              {/*
+                複選題要分得出「正解而且我選了」跟「正解但我漏掉」。
+                兩者都標「正解」的話，看不出自己到底錯在哪裡。
+              */}
+              {isAnswer && isMine ? (
+                <span className="ml-2 text-xs text-[#7fd4a8]">
+                  正解・你選的
+                </span>
+              ) : isAnswer ? (
+                <span className="ml-2 text-xs text-[#7fd4a8]">
+                  正解{question.multi ? "・沒選到" : ""}
+                </span>
               ) : isMine ? (
                 <span className="ml-2 text-xs text-[#ff9b7a]">你選的</span>
               ) : null}

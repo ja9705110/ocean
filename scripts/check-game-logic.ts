@@ -67,6 +67,11 @@ import {
   riverLookIsDefault, riverShapeIsDefault,
 } from "../src/lib/stage/riverShape.ts";
 
+import {
+  clampGroupValue, describeGrouping, expectedGroupCount, groupLabel,
+  GROUP_VALUE_DEFAULT, GROUP_VALUE_MAX, GROUP_VALUE_MIN, parseGroupMode,
+} from "../src/lib/trivia/grouping.ts";
+
 let failed = 0;
 function ok(name: string, cond: boolean, extra = "") {
   if (!cond) { failed += 1; console.log("  失敗:", name, extra); }
@@ -1995,6 +2000,91 @@ console.log("\n遊戲間的網址名稱（T2）");
     new Set(TRIVIA_RESERVED_SLUGS).size === TRIVIA_RESERVED_SLUGS.length);
   ok("保留字全是小寫",
     TRIVIA_RESERVED_SLUGS.every((slug) => slug === slug.toLowerCase()));
+}
+
+// ============================================================
+// 測驗的隨機分組（T4）
+// ============================================================
+{
+  console.log("\n測驗分組");
+
+  // 模式只認得三種，其餘一律當成不分組。
+  // 這一條要跟 save_trivia_quiz() 的處理一致——
+  // 那邊也是把不認得的模式退回 'none'。
+  ok("認得 count", parseGroupMode("count") === "count");
+  ok("認得 size", parseGroupMode("size") === "size");
+  ok("認得 none", parseGroupMode("none") === "none");
+  ok("亂傳的退回不分組", parseGroupMode("nonsense") === "none");
+  ok("空值退回不分組", parseGroupMode(undefined) === "none");
+  ok("數字退回不分組", parseGroupMode(3) === "none");
+
+  /*
+    數值的上下限要跟資料庫的 trivia_quizzes_group_value_range
+    一模一樣。後台讓人填 80、資料庫只收到 50，
+    主持人會以為自己設好了，現場才發現組數不對。
+  */
+  ok("下限是 2", GROUP_VALUE_MIN === 2);
+  ok("上限是 50", GROUP_VALUE_MAX === 50);
+  ok("太小的被夾到下限", clampGroupValue(0) === GROUP_VALUE_MIN);
+  ok("負數被夾到下限", clampGroupValue(-9) === GROUP_VALUE_MIN);
+  ok("太大的被夾到上限", clampGroupValue(999) === GROUP_VALUE_MAX);
+  ok("小數點四捨五入", clampGroupValue(6.4) === 6);
+  ok("字串也收", clampGroupValue("8") === 8);
+  ok("不是數字就用預設", clampGroupValue("abc") === GROUP_VALUE_DEFAULT);
+  ok("空字串就用預設", clampGroupValue("") === GROUP_VALUE_DEFAULT);
+  ok("預設值在範圍內",
+    GROUP_VALUE_DEFAULT >= GROUP_VALUE_MIN && GROUP_VALUE_DEFAULT <= GROUP_VALUE_MAX);
+
+  // 不分組的時候不該算出任何一組
+  ok("不分組就是 0 組", expectedGroupCount("none", 6, 100) === 0);
+  ok("沒有人就是 0 組", expectedGroupCount("count", 6, 0) === 0);
+
+  /*
+    count 模式：不管幾個人，組數就是設定的那個數字。
+    size 模式：人數除以每組人數，無條件進位。
+
+    這兩條就是 trivia_pick_group() 的行為，SQL 那邊有
+    68 種人數組合的測試在守。這裡守的是後台的預覽數字
+    不會跟實際分出來的組數對不上。
+  */
+  ok("分 6 組就是 6 組", expectedGroupCount("count", 6, 3) === 6);
+  ok("分 6 組：300 人也是 6 組", expectedGroupCount("count", 6, 300) === 6);
+  ok("每組 8 人：1 人開 1 組", expectedGroupCount("size", 8, 1) === 1);
+  ok("每組 8 人：8 人開 1 組", expectedGroupCount("size", 8, 8) === 1);
+  ok("每組 8 人：9 人開 2 組", expectedGroupCount("size", 8, 9) === 2);
+  ok("每組 8 人：32 人開 4 組", expectedGroupCount("size", 8, 32) === 4);
+  ok("每組 8 人：100 人開 13 組", expectedGroupCount("size", 8, 100) === 13);
+
+  // 每一組都要裝得下，而且不會多開一組空的
+  {
+    let bad = 0;
+    for (const size of [2, 3, 4, 8, 10, 25, 50]) {
+      for (let people = 1; people <= 400; people += 1) {
+        const groups = expectedGroupCount("size", size, people);
+        // 裝得下
+        if (groups * size < people) { bad += 1; }
+        // 沒有多開一組空的
+        if ((groups - 1) * size >= people) { bad += 1; }
+      }
+    }
+    ok("每組固定人數：2800 種組合都剛好夠裝、不多開", bad === 0, `壞了 ${bad} 種`);
+  }
+
+  // 超出範圍的設定值在預覽時也要先夾住，不然預覽會騙人
+  ok("預覽也會夾住過大的組數", expectedGroupCount("count", 999, 10) === GROUP_VALUE_MAX);
+
+  // 文案
+  ok("組別叫法是「第 N 組」", groupLabel(3) === "第 3 組");
+  ok("不分組的說明不提組數", !describeGrouping("none", 6).includes("6"));
+  ok("分組的說明有把數字寫進去", describeGrouping("count", 7).includes("7"));
+  ok("每組人數的說明有把數字寫進去", describeGrouping("size", 9).includes("9"));
+  ok("說明裡的數字是夾過的", describeGrouping("count", 999).includes("50"));
+  ok("三種模式的說明都不一樣",
+    new Set([
+      describeGrouping("none", 6),
+      describeGrouping("count", 6),
+      describeGrouping("size", 6),
+    ]).size === 3);
 }
 
 console.log(failed === 0 ? "\n全部通過" : `\n有 ${failed} 項失敗`);

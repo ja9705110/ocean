@@ -9,6 +9,13 @@
  * 公會的歷史只有公會自己知道，程式不該替它編。
  */
 
+import {
+  clampGroupValue,
+  GROUP_VALUE_DEFAULT,
+  parseGroupMode,
+  type TriviaGroupMode,
+} from "@/lib/trivia/grouping";
+
 export type EndingBlockKind = "text" | "image" | "video" | "link";
 
 export interface EndingBlock {
@@ -58,6 +65,10 @@ export interface TriviaConfig {
   readonly bgmUrl: string;
   /** 關起來之後連結仍然打得開，但不能作答——活動結束後留著看排行榜 */
   readonly isOpen: boolean;
+  /** 隨機分組的方式。規則在 grouping.ts */
+  readonly groupMode: TriviaGroupMode;
+  /** count 模式是組數，size 模式是每組人數 */
+  readonly groupValue: number;
   readonly ending: TriviaEnding;
 }
 
@@ -66,6 +77,8 @@ export const DEFAULT_TRIVIA_CONFIG: TriviaConfig = {
   intro: "",
   bgmUrl: "",
   isOpen: true,
+  groupMode: "none",
+  groupValue: GROUP_VALUE_DEFAULT,
   ending: EMPTY_ENDING,
 };
 
@@ -130,6 +143,8 @@ export function parseTriviaConfig(value: unknown): TriviaConfig {
     bgmUrl: safeUrl(raw.bgmUrl),
     // 沒設定過就是開著的：建好題目卻忘了開，連結發出去是一片關閉畫面
     isOpen: raw.isOpen !== false,
+    groupMode: parseGroupMode(raw.groupMode),
+    groupValue: clampGroupValue(raw.groupValue),
     ending: {
       title: text(ending.title, LIMITS.title),
       intro: text(ending.intro, LIMITS.intro),

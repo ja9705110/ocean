@@ -7,6 +7,7 @@ import { EndingStory } from "@/components/trivia/EndingStory";
 import { getOrCreateDeviceToken } from "@/lib/device";
 import {
   DEFAULT_SLUG,
+  getTriviaGroupLeaderboard,
   getTriviaIntro,
   getTriviaLeaderboard,
   getTriviaStanding,
@@ -17,10 +18,12 @@ import {
   type TriviaStanding,
 } from "@/lib/trivia/api";
 import { endingIsEmpty } from "@/lib/trivia/ending";
+import { groupLabel } from "@/lib/trivia/grouping";
 import {
   NICKNAME_MAX,
   TRIVIA_NO_ANSWER,
   triviaPoints,
+  type TriviaGroupRow,
   type TriviaLeaderboardRow,
   type TriviaOutcome,
   type TriviaQuestion,
@@ -71,6 +74,9 @@ export function TriviaPlay({ slug = DEFAULT_SLUG }: TriviaPlayProps = {}) {
 
   const [standing, setStanding] = useState<TriviaStanding | null>(null);
   const [board, setBoard] = useState<TriviaLeaderboardRow[]>([]);
+  const [groupBoard, setGroupBoard] = useState<TriviaGroupRow[]>([]);
+  /** 這一輪被分到第幾組。沒開分組時是 null */
+  const [groupNo, setGroupNo] = useState<number | null>(null);
 
   const deviceRef = useRef<string>("");
   /**
@@ -137,15 +143,20 @@ export function TriviaPlay({ slug = DEFAULT_SLUG }: TriviaPlayProps = {}) {
     return next;
   }, []);
 
-  const loadResult = useCallback(async (id: string) => {
-    const [mine, rows] = await Promise.all([
-      getTriviaStanding(id, deviceRef.current).catch(() => null),
-      getTriviaLeaderboard(slug, deviceRef.current, 20).catch(() => []),
-    ]);
-    setStanding(mine);
-    setBoard(rows);
-    setPhase("result");
-  }, [slug]);
+  const loadResult = useCallback(
+    async (id: string) => {
+      const [mine, rows, groups] = await Promise.all([
+        getTriviaStanding(id, deviceRef.current).catch(() => null),
+        getTriviaLeaderboard(slug, deviceRef.current, 20).catch(() => []),
+        getTriviaGroupLeaderboard(slug, 20).catch(() => []),
+      ]);
+      setStanding(mine);
+      setBoard(rows);
+      setGroupBoard(groups);
+      setPhase("result");
+    },
+    [slug],
+  );
 
   const begin = useCallback(async () => {
     setBusy(true);
@@ -153,6 +164,7 @@ export function TriviaPlay({ slug = DEFAULT_SLUG }: TriviaPlayProps = {}) {
     try {
       const started = await startTriviaRun(slug, deviceRef.current, nickname);
       setRunId(started.runId);
+      setGroupNo(started.groupNo);
       await loadQuestion(started.runId);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -170,7 +182,11 @@ export function TriviaPlay({ slug = DEFAULT_SLUG }: TriviaPlayProps = {}) {
       setPicked(choice);
       setBusy(true);
       try {
-        const result = await submitTriviaAnswer(runId, deviceRef.current, choice);
+        const result = await submitTriviaAnswer(
+          runId,
+          deviceRef.current,
+          choice,
+        );
         setOutcome(result);
         setPhase("reveal");
       } catch (e) {
@@ -235,6 +251,16 @@ export function TriviaPlay({ slug = DEFAULT_SLUG }: TriviaPlayProps = {}) {
       {musicUrl ? <BgmPlayer url={musicUrl} started={started} /> : null}
 
       <div className="pt-[max(1.5rem,env(safe-area-inset-top))]">
+        {groupNo !== null && started ? (
+          <div className={`${SHELL} mb-4`}>
+            <p className="text-center">
+              <span className="inline-block rounded-full border border-[#f2c063]/50 bg-[#f2c063]/10 px-4 py-1.5 text-xs tracking-[0.2em] text-[#f2c063]">
+                {groupLabel(groupNo)}
+              </span>
+            </p>
+          </div>
+        ) : null}
+
         {phase === "loading" ? (
           <div className={SHELL}>
             <p className="pt-24 text-center text-sm text-[#7fa0c8]">載入中…</p>
@@ -271,11 +297,15 @@ export function TriviaPlay({ slug = DEFAULT_SLUG }: TriviaPlayProps = {}) {
             intro={intro}
             standing={standing}
             board={board}
+            groupBoard={groupBoard}
+            groupNo={groupNo}
             onReplay={() => {
               setPhase("cover");
               setRunId(null);
               setStanding(null);
               setBoard([]);
+              setGroupBoard([]);
+              // groupNo 不清：重玩會留在原本那一組，資料庫也是這樣算的
             }}
           />
         ) : null}
@@ -330,7 +360,6 @@ function Cover({
         >
           {config.title || "冷知識測驗"}
         </h1>
-
       </div>
 
       {config.intro ? (
@@ -362,7 +391,10 @@ function Cover({
         </p>
       ) : (
         <div className="mt-8">
-          <label htmlFor="trivia-nickname" className="block text-sm text-[#9fbde0]">
+          <label
+            htmlFor="trivia-nickname"
+            className="block text-sm text-[#9fbde0]"
+          >
             取一個暱稱
           </label>
           <input
@@ -391,7 +423,13 @@ function Cover({
   );
 }
 
-function Stat({ label, value }: { readonly label: string; readonly value: string }) {
+function Stat({
+  label,
+  value,
+}: {
+  readonly label: string;
+  readonly value: string;
+}) {
   return (
     <span className="px-4">
       <span className="block text-2xl font-medium text-[#f2c063] tabular-nums">
@@ -435,8 +473,8 @@ function Question({
           第 {question.ordinal} 題 ／ 共 {question.total} 題
         </span>
         <span className="tabular-nums">
-          答對可得{" "}
-          <span className="text-sm text-[#f2c063]">{livePoints}</span> 分
+          答對可得 <span className="text-sm text-[#f2c063]">{livePoints}</span>{" "}
+          分
         </span>
       </div>
 
@@ -476,9 +514,7 @@ function Question({
                 : "border-[#1d3a63] bg-[#08152b] text-[#cfe4ff] active:border-[#f2c063]"
             } disabled:opacity-60`}
           >
-            <span className="mr-3 text-xs text-[#7fa0c8]">
-              {"ABCD"[index]}
-            </span>
+            <span className="mr-3 text-xs text-[#7fa0c8]">{"ABCD"[index]}</span>
             {option}
           </button>
         ))}
@@ -584,14 +620,24 @@ function Result({
   intro,
   standing,
   board,
+  groupBoard,
+  groupNo,
   onReplay,
 }: {
   readonly intro: TriviaIntro | null;
   readonly standing: TriviaStanding | null;
   readonly board: readonly TriviaLeaderboardRow[];
+  readonly groupBoard: readonly TriviaGroupRow[];
+  readonly groupNo: number | null;
   readonly onReplay: () => void;
 }) {
   const ending = intro?.config.ending ?? null;
+  /*
+    沒開分組的話連分頁都不要出現，不然畫面上多一個永遠是空的按鈕。
+  */
+  const hasGroups = groupNo !== null && groupBoard.length > 0;
+  const [tab, setTab] = useState<"solo" | "group">("solo");
+  const showGroup = hasGroups && tab === "group";
 
   return (
     <div className={SHELL}>
@@ -624,49 +670,126 @@ function Result({
       </div>
 
       <section className="mt-10">
-        <p className="text-[0.7rem] tracking-[0.35em] text-[#7fa0c8] uppercase">
-          Leaderboard
-        </p>
-        <ul className="mt-4 space-y-2">
-          {board.map((row) => (
-            <li
-              key={`${row.rank}-${row.nickname}`}
-              className={`flex items-center gap-3 rounded-xl border px-4 py-3 ${
-                row.mine
-                  ? "border-[#f2c063] bg-[#f2c063]/12"
-                  : "border-[#14294a] bg-[#08152b]"
-              }`}
-            >
-              <span
-                className={`w-7 text-center text-sm font-medium tabular-nums ${
-                  row.rank <= 3 ? "text-[#f2c063]" : "text-[#5f82ad]"
+        <div className="flex items-baseline justify-between gap-3">
+          <p className="text-[0.7rem] tracking-[0.35em] text-[#7fa0c8] uppercase">
+            Leaderboard
+          </p>
+          {hasGroups ? (
+            <div className="flex gap-1 rounded-full border border-[#14294a] p-1">
+              <button
+                type="button"
+                onClick={() => setTab("solo")}
+                className={`rounded-full px-3 py-1 text-[0.7rem] transition-colors duration-300 ${
+                  tab === "solo"
+                    ? "bg-[#f2c063]/15 text-[#f2c063]"
+                    : "text-[#5f82ad]"
                 }`}
               >
-                {row.rank}
-              </span>
-              <span className="min-w-0 flex-1 truncate text-sm text-[#ffeccb]">
-                {row.nickname}
-                {row.mine ? (
-                  <span className="ml-2 text-[0.65rem] text-[#f2c063]">你</span>
-                ) : null}
-              </span>
-              <span className="shrink-0 text-[0.7rem] text-[#5f82ad] tabular-nums">
-                答對 {row.correctCount}
-              </span>
-              <span className="w-14 shrink-0 text-right text-sm text-[#f2c063] tabular-nums">
-                {row.totalPoints}
-              </span>
-            </li>
-          ))}
-        </ul>
-        {board.length === 0 ? (
-          <p className="mt-4 text-center text-sm text-[#7fa0c8]">
-            還沒有人完成，你是第一個。
-          </p>
-        ) : null}
+                個人
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab("group")}
+                className={`rounded-full px-3 py-1 text-[0.7rem] transition-colors duration-300 ${
+                  tab === "group"
+                    ? "bg-[#f2c063]/15 text-[#f2c063]"
+                    : "text-[#5f82ad]"
+                }`}
+              >
+                組別
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        {showGroup ? (
+          <>
+            <ul className="mt-4 space-y-2">
+              {groupBoard.map((row) => (
+                <li
+                  key={row.groupNo}
+                  className={`flex items-center gap-3 rounded-xl border px-4 py-3 ${
+                    row.groupNo === groupNo
+                      ? "border-[#f2c063] bg-[#f2c063]/12"
+                      : "border-[#14294a] bg-[#08152b]"
+                  }`}
+                >
+                  <span
+                    className={`w-7 text-center text-sm font-medium tabular-nums ${
+                      row.rank <= 3 ? "text-[#f2c063]" : "text-[#5f82ad]"
+                    }`}
+                  >
+                    {row.rank}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-sm text-[#ffeccb]">
+                    {groupLabel(row.groupNo)}
+                    {row.groupNo === groupNo ? (
+                      <span className="ml-2 text-[0.65rem] text-[#f2c063]">
+                        你這組
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className="shrink-0 text-[0.7rem] text-[#5f82ad] tabular-nums">
+                    {row.memberCount} 人
+                  </span>
+                  <span className="w-14 shrink-0 text-right text-sm text-[#f2c063] tabular-nums">
+                    {row.avgPoints}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-4 text-center text-[0.7rem] leading-relaxed text-[#4a6c9a]">
+              組別比的是平均分，不是總分——人多的那一組不會因為人多就贏。
+            </p>
+          </>
+        ) : (
+          <>
+            <ul className="mt-4 space-y-2">
+              {board.map((row) => (
+                <li
+                  key={`${row.rank}-${row.nickname}`}
+                  className={`flex items-center gap-3 rounded-xl border px-4 py-3 ${
+                    row.mine
+                      ? "border-[#f2c063] bg-[#f2c063]/12"
+                      : "border-[#14294a] bg-[#08152b]"
+                  }`}
+                >
+                  <span
+                    className={`w-7 text-center text-sm font-medium tabular-nums ${
+                      row.rank <= 3 ? "text-[#f2c063]" : "text-[#5f82ad]"
+                    }`}
+                  >
+                    {row.rank}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-sm text-[#ffeccb]">
+                    {row.nickname}
+                    {row.mine ? (
+                      <span className="ml-2 text-[0.65rem] text-[#f2c063]">
+                        你
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className="shrink-0 text-[0.7rem] text-[#5f82ad] tabular-nums">
+                    答對 {row.correctCount}
+                  </span>
+                  <span className="w-14 shrink-0 text-right text-sm text-[#f2c063] tabular-nums">
+                    {row.totalPoints}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            {board.length === 0 ? (
+              <p className="mt-4 text-center text-sm text-[#7fa0c8]">
+                還沒有人完成，你是第一個。
+              </p>
+            ) : null}
+          </>
+        )}
       </section>
 
-      {ending && !endingIsEmpty(ending) ? <EndingStory ending={ending} /> : null}
+      {ending && !endingIsEmpty(ending) ? (
+        <EndingStory ending={ending} />
+      ) : null}
 
       <button
         type="button"

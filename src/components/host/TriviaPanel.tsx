@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   deleteTriviaQuestion,
+  getTriviaGroupLeaderboard,
   getTriviaLeaderboard,
   listTriviaQuestions,
   moveTriviaQuestion,
@@ -21,7 +22,17 @@ import {
   type TriviaConfig,
 } from "@/lib/trivia/ending";
 import {
+  clampGroupValue,
+  describeGrouping,
+  expectedGroupCount,
+  groupLabel,
+  GROUP_VALUE_MAX,
+  GROUP_VALUE_MIN,
+  type TriviaGroupMode,
+} from "@/lib/trivia/grouping";
+import {
   NEW_TRIVIA_QUESTION,
+  type TriviaGroupRow,
   type TriviaLeaderboardRow,
   type TriviaQuestionInput,
 } from "@/lib/trivia/types";
@@ -44,10 +55,40 @@ const BTN =
 const PRIMARY =
   "rounded-lg bg-signal-500 px-5 py-2.5 text-xs font-medium text-ink-950 transition-opacity duration-300 ease-world disabled:opacity-40";
 
-const BLOCK_KINDS: readonly { key: EndingBlockKind; label: string; hint: string }[] = [
+const GROUP_MODES: readonly {
+  key: TriviaGroupMode;
+  label: string;
+  hint: string;
+}[] = [
+  {
+    key: "none",
+    label: "不分組",
+    hint: "只比個人成績，排行榜就是一份名單。",
+  },
+  {
+    key: "count",
+    label: "固定分成幾組",
+    hint: "例如分 6 組。不管來幾個人都攤進這 6 組，人數最多差一個人。場地桌數固定的時候用這個。",
+  },
+  {
+    key: "size",
+    label: "每組固定人數",
+    hint: "例如每組 8 人。湊滿一組才開下一組，來幾個人就開幾組，最後一組可能不滿。人數抓不準的時候用這個。",
+  },
+];
+
+const BLOCK_KINDS: readonly {
+  key: EndingBlockKind;
+  label: string;
+  hint: string;
+}[] = [
   { key: "text", label: "一段文字", hint: "小標與內文。內文可以換行。" },
   { key: "image", label: "一張照片", hint: "上傳照片，底下那一行是圖說。" },
-  { key: "video", label: "一支影片", hint: "貼 YouTube 或 Vimeo 的網址，會直接嵌在頁面裡播。" },
+  {
+    key: "video",
+    label: "一支影片",
+    hint: "貼 YouTube 或 Vimeo 的網址，會直接嵌在頁面裡播。",
+  },
   { key: "link", label: "一個連結", hint: "連到官網、相簿或任何地方。" },
 ];
 
@@ -59,6 +100,7 @@ export function TriviaPanel({ quiz }: TriviaPanelProps) {
   const [config, setConfig] = useState<TriviaConfig>(quiz.config);
   const [questions, setQuestions] = useState<TriviaQuestionRow[]>([]);
   const [board, setBoard] = useState<TriviaLeaderboardRow[]>([]);
+  const [groupBoard, setGroupBoard] = useState<TriviaGroupRow[]>([]);
   const [draft, setDraft] = useState<TriviaQuestionInput | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -68,7 +110,7 @@ export function TriviaPanel({ quiz }: TriviaPanelProps) {
   const imageRef = useRef<HTMLInputElement>(null);
   const imageTargetRef = useRef<number>(-1);
 
-    /*
+  /*
     NEXT_PUBLIC_SITE_URL 沒設時退回瀏覽器目前的網址。
     後台一定是在瀏覽器裡開的，所以這個退路一定拿得到東西。
   */
@@ -77,12 +119,14 @@ export function TriviaPanel({ quiz }: TriviaPanelProps) {
   )}/trivia/${quiz.slug}`;
 
   const reload = useCallback(async () => {
-    const [rows, leaderboard] = await Promise.all([
+    const [rows, leaderboard, groups] = await Promise.all([
       listTriviaQuestions(quiz.id).catch(() => []),
       getTriviaLeaderboard(quiz.slug, null, 50).catch(() => []),
+      getTriviaGroupLeaderboard(quiz.slug, 50).catch(() => []),
     ]);
     setQuestions(rows);
     setBoard(leaderboard);
+    setGroupBoard(groups);
   }, [quiz.id, quiz.slug]);
 
   useEffect(() => {
@@ -107,21 +151,18 @@ export function TriviaPanel({ quiz }: TriviaPanelProps) {
     };
   }, [reload]);
 
-  const run = useCallback(
-    async (action: () => Promise<string>) => {
-      setBusy(true);
-      setError(null);
-      setNotice(null);
-      try {
-        setNotice(await action());
-      } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [],
-  );
+  const run = useCallback(async (action: () => Promise<string>) => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      setNotice(await action());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
 
   const saveConfig = useCallback(
     (next: TriviaConfig, message: string) => {
@@ -230,7 +271,10 @@ export function TriviaPanel({ quiz }: TriviaPanelProps) {
       <div className="rounded-lg border border-ink-800 bg-ink-900/50 p-7">
         <h3 className="text-sm text-ink-300">開場</h3>
 
-        <label htmlFor="trivia-title" className="mt-5 block text-xs text-ink-400">
+        <label
+          htmlFor="trivia-title"
+          className="mt-5 block text-xs text-ink-400"
+        >
           測驗標題
         </label>
         <input
@@ -244,7 +288,10 @@ export function TriviaPanel({ quiz }: TriviaPanelProps) {
           className={FIELD}
         />
 
-        <label htmlFor="trivia-intro" className="mt-5 block text-xs text-ink-400">
+        <label
+          htmlFor="trivia-intro"
+          className="mt-5 block text-xs text-ink-400"
+        >
           開場說明
         </label>
         <textarea
@@ -266,9 +313,7 @@ export function TriviaPanel({ quiz }: TriviaPanelProps) {
             上傳一個音檔（mp3 或 m4a）。玩的人按下「開始測驗」才會出聲，
             而且畫面右上角一直有一個喇叭按鈕可以關掉，選擇會被記住。
             <br />
-            <strong className="text-ink-300">
-              請使用你有權利使用的音檔
-            </strong>
+            <strong className="text-ink-300">請使用你有權利使用的音檔</strong>
             ——YouTube 上的音樂不能直接拿來用。
           </p>
           <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -302,11 +347,13 @@ export function TriviaPanel({ quiz }: TriviaPanelProps) {
             </button>
             {config.bgmUrl ? (
               <>
-                        <audio src={config.bgmUrl} controls className="h-9" />
+                <audio src={config.bgmUrl} controls className="h-9" />
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => saveConfig({ ...config, bgmUrl: "" }, "已移除音樂。")}
+                  onClick={() =>
+                    saveConfig({ ...config, bgmUrl: "" }, "已移除音樂。")
+                  }
                   className="px-3 py-2 text-xs text-ink-500"
                 >
                   移除
@@ -340,10 +387,121 @@ export function TriviaPanel({ quiz }: TriviaPanelProps) {
         </label>
       </div>
 
+      {/* ---------- 分組 ---------- */}
+      <div className="rounded-lg border border-ink-800 bg-ink-900/50 p-7">
+        <h3 className="text-sm text-ink-300">分組</h3>
+        <p className="mt-2 text-xs leading-relaxed text-ink-500">
+          大家掃同一個 QR 進來，每個人按下開始的那一刻就會被隨機分到一組。
+          分完之後排行榜會多一個「組別成績」。
+        </p>
+
+        <div className="mt-5 space-y-3">
+          {GROUP_MODES.map((mode) => (
+            <label
+              key={mode.key}
+              className="flex items-start gap-3 text-sm text-ink-300"
+            >
+              <input
+                type="radio"
+                name="trivia-group-mode"
+                checked={config.groupMode === mode.key}
+                disabled={busy}
+                onChange={() =>
+                  saveConfig(
+                    { ...config, groupMode: mode.key },
+                    mode.key === "none" ? "已取消分組。" : "分組方式已更新。",
+                  )
+                }
+                className="mt-0.5 accent-signal-500"
+              />
+              <span>
+                {mode.label}
+                <span className="mt-1 block text-xs leading-relaxed text-ink-500">
+                  {mode.hint}
+                </span>
+              </span>
+            </label>
+          ))}
+        </div>
+
+        {config.groupMode === "none" ? null : (
+          <div className="mt-6 border-t border-ink-800 pt-6">
+            <label
+              htmlFor="trivia-group-value"
+              className="block text-xs text-ink-400"
+            >
+              {config.groupMode === "count" ? "要分成幾組" : "每組幾個人"}
+            </label>
+            <input
+              id="trivia-group-value"
+              type="number"
+              min={GROUP_VALUE_MIN}
+              max={GROUP_VALUE_MAX}
+              value={config.groupValue}
+              disabled={busy}
+              onChange={(e) =>
+                setConfig({
+                  ...config,
+                  groupValue: clampGroupValue(e.target.value),
+                })
+              }
+              onBlur={() => saveConfig(config, "分組設定已儲存。")}
+              className={`${FIELD} max-w-32`}
+            />
+            <p className="mt-3 text-xs leading-relaxed text-signal-400">
+              {describeGrouping(config.groupMode, config.groupValue)}
+            </p>
+            {config.groupMode === "size" && board.length > 0 ? (
+              <p className="mt-2 text-xs leading-relaxed text-ink-500">
+                目前有 {board.length} 個人完成，照這個設定會是{" "}
+                {expectedGroupCount("size", config.groupValue, board.length)}{" "}
+                組。
+              </p>
+            ) : null}
+            <p className="mt-3 text-xs leading-relaxed text-ink-500">
+              改分組方式不會動到已經分好的人。要重新分的話，
+              按最下面排行榜那一區的「清空成績」。
+            </p>
+          </div>
+        )}
+
+        {groupBoard.length > 0 ? (
+          <div className="mt-7 border-t border-ink-800 pt-6">
+            <p className="text-xs text-ink-400">組別成績</p>
+            <ol className="mt-4 space-y-2">
+              {groupBoard.map((row) => (
+                <li
+                  key={row.groupNo}
+                  className="flex items-center gap-4 rounded-lg border border-ink-800 bg-ink-950/60 px-4 py-2.5"
+                >
+                  <span className="w-7 text-sm text-ink-500 tabular-nums">
+                    {row.rank}
+                  </span>
+                  <span className="flex-1 text-sm text-ink-200">
+                    {groupLabel(row.groupNo)}
+                    <span className="ml-2 text-xs text-ink-500">
+                      {row.memberCount} 人
+                    </span>
+                  </span>
+                  <span className="text-sm text-signal-400 tabular-nums">
+                    平均 {row.avgPoints}
+                  </span>
+                  <span className="w-20 text-right text-xs text-ink-500 tabular-nums">
+                    總分 {row.totalPoints}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        ) : null}
+      </div>
+
       {/* ---------- 題目 ---------- */}
       <div className="rounded-lg border border-ink-800 bg-ink-900/50 p-7">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h3 className="text-sm text-ink-300">題目（{questions.length} 題）</h3>
+          <h3 className="text-sm text-ink-300">
+            題目（{questions.length} 題）
+          </h3>
           <button
             type="button"
             disabled={busy || draft !== null}
@@ -381,7 +539,9 @@ export function TriviaPanel({ quiz }: TriviaPanelProps) {
                 <div className="min-w-0 flex-1">
                   <p className="text-xs text-ink-500">
                     第 {q.ordinal} 題 ｜ {q.seconds} 秒 ｜ {q.points} 分
-                    {q.answerCount > 0 ? ` ｜ 已經有 ${q.answerCount} 人答過` : ""}
+                    {q.answerCount > 0
+                      ? ` ｜ 已經有 ${q.answerCount} 人答過`
+                      : ""}
                   </p>
                   <p className="mt-2 text-sm text-ink-200">{q.prompt}</p>
                   <p className="mt-2 text-xs text-signal-400">
@@ -463,7 +623,10 @@ export function TriviaPanel({ quiz }: TriviaPanelProps) {
           整段留空的話，排行榜底下就不會出現這一區。
         </p>
 
-        <label htmlFor="ending-title" className="mt-5 block text-xs text-ink-400">
+        <label
+          htmlFor="ending-title"
+          className="mt-5 block text-xs text-ink-400"
+        >
           這一段的大標
         </label>
         <input
@@ -482,7 +645,10 @@ export function TriviaPanel({ quiz }: TriviaPanelProps) {
           className={FIELD}
         />
 
-        <label htmlFor="ending-intro" className="mt-5 block text-xs text-ink-400">
+        <label
+          htmlFor="ending-intro"
+          className="mt-5 block text-xs text-ink-400"
+        >
           大標底下的引言
         </label>
         <textarea
@@ -607,7 +773,9 @@ export function TriviaPanel({ quiz }: TriviaPanelProps) {
                   disabled={busy}
                   onChange={(e) => patchBlock(index, { body: e.target.value })}
                   onBlur={() => saveConfig(config, "已儲存。")}
-                  placeholder={block.kind === "text" ? "內文" : "說明（可留空）"}
+                  placeholder={
+                    block.kind === "text" ? "內文" : "說明（可留空）"
+                  }
                   className={FIELD}
                 />
               ) : null}
@@ -662,7 +830,10 @@ export function TriviaPanel({ quiz }: TriviaPanelProps) {
           type="button"
           disabled={busy}
           onClick={() =>
-            setEnding([...config.ending.blocks, EMPTY_ENDING_BLOCK], "已新增一塊。")
+            setEnding(
+              [...config.ending.blocks, EMPTY_ENDING_BLOCK],
+              "已新增一塊。",
+            )
           }
           className={`${BTN} mt-5`}
         >
@@ -713,7 +884,8 @@ export function TriviaPanel({ quiz }: TriviaPanelProps) {
                   {row.nickname}
                 </span>
                 <span className="text-xs text-ink-500">
-                  答對 {row.correctCount} ｜ {(row.totalMs / 1000).toFixed(1)} 秒
+                  答對 {row.correctCount} ｜ {(row.totalMs / 1000).toFixed(1)}{" "}
+                  秒
                 </span>
                 <span className="w-16 text-right text-sm text-signal-400 tabular-nums">
                   {row.totalPoints}
@@ -855,7 +1027,12 @@ function QuestionEditor({
         >
           儲存
         </button>
-        <button type="button" disabled={busy} onClick={onCancel} className={BTN}>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onCancel}
+          className={BTN}
+        >
           取消
         </button>
       </div>

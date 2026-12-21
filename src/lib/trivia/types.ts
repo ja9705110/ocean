@@ -116,6 +116,22 @@ export const NEW_TRIVIA_QUESTION: TriviaQuestionInput = {
   points: 1000,
 };
 
+/**
+ * 組別成績的一列。
+ *
+ * 排名看的是 avgPoints 而不是 totalPoints：各組人數可能差一個人，
+ * 比總分的話人多的那組先天就贏，玩的人一眼就會覺得不公平。
+ */
+export interface TriviaGroupRow {
+  readonly rank: number;
+  readonly groupNo: number;
+  /** 這一組裡面答完的人數 */
+  readonly memberCount: number;
+  readonly totalPoints: number;
+  readonly avgPoints: number;
+  readonly correctCount: number;
+}
+
 export interface TriviaLeaderboardRow {
   readonly rank: number;
   readonly nickname: string;

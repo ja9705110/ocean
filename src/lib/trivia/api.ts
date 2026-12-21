@@ -8,6 +8,7 @@ import {
   type TriviaConfig,
 } from "@/lib/trivia/ending";
 import type {
+  TriviaGroupRow,
   TriviaLeaderboardRow,
   TriviaOutcome,
   TriviaQuestion,
@@ -102,6 +103,8 @@ export async function getTriviaIntro(
     ending: unknown;
     question_total: number | string;
     player_count: number | string;
+    group_mode: string;
+    group_value: number | string;
   }[])[0];
 
   if (!row) {
@@ -115,6 +118,8 @@ export async function getTriviaIntro(
       intro: row.intro,
       bgmUrl: row.bgm_url,
       isOpen: row.is_open,
+      groupMode: row.group_mode,
+      groupValue: toNumber(row.group_value),
       ending: row.ending,
     }),
     questionTotal: toNumber(row.question_total),
@@ -130,7 +135,12 @@ export async function startTriviaRun(
   slug: string,
   deviceToken: string,
   nickname: string,
-): Promise<{ readonly runId: string; readonly questionTotal: number }> {
+): Promise<{
+  readonly runId: string;
+  readonly questionTotal: number;
+  /** 沒分組時是 null */
+  readonly groupNo: number | null;
+}> {
   const supabase = getSupabaseBrowserClient();
   const { data, error } = await supabase.rpc("start_trivia_run", {
     p_slug: slug,
@@ -142,11 +152,19 @@ export async function startTriviaRun(
     throw new Error(translateRpcError(error.message));
   }
 
-  const row = ((data ?? []) as { run_id: string; question_total: number }[])[0];
+  const row = ((data ?? []) as {
+    run_id: string;
+    question_total: number;
+    group_no: number | string | null;
+  }[])[0];
   if (!row) {
     throw new Error("開始失敗，請再試一次。");
   }
-  return { runId: row.run_id, questionTotal: toNumber(row.question_total) };
+  return {
+    runId: row.run_id,
+    questionTotal: toNumber(row.question_total),
+    groupNo: row.group_no === null ? null : toNumber(row.group_no),
+  };
 }
 
 /**
@@ -270,6 +288,40 @@ export async function getTriviaLeaderboard(
     correctCount: toNumber(row.correct_count),
     totalMs: toNumber(row.total_ms),
     mine: row.mine === true,
+  }));
+}
+
+/** 組別成績。沒開分組的話這一支一定是空的 */
+export async function getTriviaGroupLeaderboard(
+  slug: string,
+  limit = 20,
+): Promise<TriviaGroupRow[]> {
+  const supabase = getSupabaseBrowserClient();
+  const { data, error } = await supabase.rpc("trivia_group_leaderboard", {
+    p_slug: slug,
+    p_limit: limit,
+  });
+
+  if (error) {
+    throw new Error(translateRpcError(error.message));
+  }
+
+  return (
+    (data ?? []) as {
+      rank: number;
+      group_no: number;
+      member_count: number;
+      total_points: number;
+      avg_points: number;
+      correct_count: number;
+    }[]
+  ).map((row) => ({
+    rank: toNumber(row.rank),
+    groupNo: toNumber(row.group_no),
+    memberCount: toNumber(row.member_count),
+    totalPoints: toNumber(row.total_points),
+    avgPoints: toNumber(row.avg_points),
+    correctCount: toNumber(row.correct_count),
   }));
 }
 
@@ -428,6 +480,8 @@ export async function getTriviaQuiz(slug: string): Promise<TriviaQuiz | null> {
     bgm_url: string;
     is_open: boolean;
     ending: unknown;
+    group_mode: string;
+    group_value: number | string;
   }[])[0];
 
   if (!row) {
@@ -442,6 +496,8 @@ export async function getTriviaQuiz(slug: string): Promise<TriviaQuiz | null> {
       intro: row.intro,
       bgmUrl: row.bgm_url,
       isOpen: row.is_open,
+      groupMode: row.group_mode,
+      groupValue: toNumber(row.group_value),
       ending: row.ending,
     }),
   };
@@ -459,6 +515,8 @@ export async function saveTriviaQuiz(
     p_bgm_url: config.bgmUrl,
     p_is_open: config.isOpen,
     p_ending: toEndingJson(config.ending),
+    p_group_mode: config.groupMode,
+    p_group_value: config.groupValue,
   });
 
   if (error) {

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { TableCards } from "./TableCards";
+import { TeamRoster } from "./TeamRoster";
 import { QuizPanel } from "./QuizPanel";
 import {
   assignTeamsRandomly,
@@ -739,6 +740,18 @@ export function GamePanel({ eventId }: GamePanelProps) {
                 ) : null}
               </div>
             )}
+
+            {/*
+              各組名單（C42）。
+
+              每桌一張 QR 的模式也看得到——那一種同樣會有人走錯桌，
+              而且那時候更需要用搬的，因為他重掃只會再進錯的那一桌。
+            */}
+            <TeamRoster
+              sessionId={active.id}
+              teams={teams}
+              onMoved={() => void refresh().catch(() => undefined)}
+            />
           </div>
 
           {/* 主題：決定四個選項的圖案與整場的配色 */}

@@ -309,6 +309,93 @@ export async function renameTeam(teamId: string, name: string): Promise<void> {
   }
 }
 
+/** 名單上的一個人（C42） */
+export interface RosterPlayer {
+  readonly playerId: string;
+  readonly displayName: string;
+  readonly teamId: string;
+  readonly tableNo: number;
+  readonly teamName: string;
+  readonly teamColor: string;
+  readonly isCaptain: boolean;
+}
+
+/** 整場的人，一次撈完。三十桌各打一次是現場網路最不需要的東西 */
+export async function listSessionRoster(
+  sessionId: string,
+): Promise<RosterPlayer[]> {
+  const supabase = getSupabaseBrowserClient();
+  const { data, error } = await supabase.rpc("list_session_roster", {
+    p_session_id: sessionId,
+  });
+
+  if (error) {
+    throw new Error(translateGroupingError(error.message));
+  }
+
+  return (
+    (data ?? []) as {
+      player_id: string;
+      display_name: string;
+      team_id: string;
+      table_no: number;
+      team_name: string;
+      team_color: string;
+      is_captain: boolean;
+    }[]
+  ).map((row) => ({
+    playerId: row.player_id,
+    displayName: row.display_name,
+    teamId: row.team_id,
+    tableNo: Number(row.table_no),
+    teamName: row.team_name,
+    teamColor: row.team_color,
+    isCaptain: row.is_captain === true,
+  }));
+}
+
+/**
+ * 把一個人搬到別組（C42）。
+ *
+ * 搬動時隊長標記會被清掉，已得的分數會跟著人走——
+ * 這兩件事都在資料庫那一端處理，前端不必知道。
+ */
+export async function movePlayerToTeam(
+  playerId: string,
+  teamId: string,
+): Promise<{
+  readonly displayName: string;
+  readonly fromTableNo: number;
+  readonly toTableNo: number;
+  readonly wasCaptain: boolean;
+}> {
+  const supabase = getSupabaseBrowserClient();
+  const { data, error } = await supabase.rpc("move_player_to_team", {
+    p_player_id: playerId,
+    p_team_id: teamId,
+  });
+
+  if (error) {
+    throw new Error(translateGroupingError(error.message));
+  }
+
+  const row = (
+    (data ?? []) as {
+      display_name: string;
+      from_table_no: number;
+      to_table_no: number;
+      was_captain: boolean;
+    }[]
+  )[0];
+
+  return {
+    displayName: row?.display_name ?? "",
+    fromTableNo: Number(row?.from_table_no ?? 0),
+    toTableNo: Number(row?.to_table_no ?? 0),
+    wasCaptain: row?.was_captain === true,
+  };
+}
+
 /**
  * 設定分組方式（C40）。
  *
@@ -369,6 +456,15 @@ export async function assignTeamsRandomly(
 function translateGroupingError(message: string): string {
   if (message.includes("NOT_EVENT_HOST")) {
     return "這不是你的活動。";
+  }
+  if (message.includes("PLAYER_NOT_FOUND")) {
+    return "找不到這個人，可能剛剛被移除了。重新整理看看。";
+  }
+  if (message.includes("TEAM_NOT_IN_SESSION")) {
+    return "那一組不屬於這一場。";
+  }
+  if (message.includes("TEAM_NOT_FOUND")) {
+    return "找不到那一組。";
   }
   if (message.includes("GROUPING_IS_FIXED")) {
     return "這一場是每桌一張 QR，不需要重新分組。";

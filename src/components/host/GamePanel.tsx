@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { TableCards } from "./TableCards";
 import { TeamRoster } from "./TeamRoster";
+import { BuildWatch } from "@/components/common/BuildWatch";
 import { QuizPanel } from "./QuizPanel";
 import {
   assignTeamsRandomly,
@@ -405,6 +406,11 @@ export function GamePanel({ eventId }: GamePanelProps) {
 
   return (
     <section className="rounded-lg border border-ink-800 bg-ink-900/50 p-7">
+      {/*
+        後台不自動重整——主持人可能正在打字或正要按開始。
+        改成在角落放一個可以按的提示，由他挑時機。
+      */}
+      <BuildWatch safe={false} askFirst />
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-sm text-ink-300">遊戲</h2>
         {active ? (

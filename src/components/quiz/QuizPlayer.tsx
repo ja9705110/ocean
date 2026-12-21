@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CreatureMark } from "@/components/quiz/CreatureMark";
+import { BuildWatch } from "@/components/common/BuildWatch";
 import { PlayerRanking } from "@/components/quiz/PlayerRanking";
 import { TableChat } from "@/components/quiz/TableChat";
 import { subscribeQuizSession } from "@/lib/quiz/realtime";
@@ -281,6 +282,17 @@ export function QuizPlayer({
         一行一句橫跨整個螢幕，四顆貼圖也各自拉成一條長方形——
         這是給手機用的版面，寬度就照手機給。
       */}
+      {/*
+        改版之後自己重整（C43）。作答中不動——
+        那一下重整等於把人踢出這一題。
+      */}
+      <BuildWatch
+        safe={
+          state === null ||
+          state.phase === "idle" ||
+          state.phase === "scoreboard"
+        }
+      />
       <div className="flex h-full w-full max-w-md flex-col overflow-hidden">
         {/* 抬頭：隊伍與累計分數 */}
         <header className="flex shrink-0 items-center justify-between px-5 pt-4 text-sm">

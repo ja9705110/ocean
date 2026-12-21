@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { BuildWatch } from "@/components/common/BuildWatch";
 import type { PublicEvent } from "@/lib/join/api";
 import type { DrawReveal } from "@/lib/stage/realtime";
 import type { EventSnapshot } from "@/lib/stage/api";
@@ -352,69 +353,69 @@ export function StageView({ event, stressCount = 0 }: StageViewProps) {
       unsubscribe = stageRealtime.subscribeStageRealtime(
         event.id,
         {
-        onJoined: (character) => {
-          // 餅乾在流的時候，河上裝的是照片，簽名不該混進來
-          if (!cookiesFlowing()) {
-            renderer?.enqueue(character, "entrance");
-          }
-          refreshCount();
-        },
-        onRemoved: (id) => {
-          if (!cookiesFlowing()) {
-            renderer?.remove(id);
-          }
-          refreshCount();
-        },
-        onUpdated: (character) => {
-          // 重畫（C28）：同一隻角色換一張圖，人數沒變所以不必重算
-          if (!cookiesFlowing()) {
-            renderer?.replace(character);
-          }
-        },
-        onDrawReveal: (incoming) => {
-          if (disposed || !renderer) {
-            return;
-          }
-          setReveal(incoming);
-          setRevealed(false);
-          renderer.playDrawSequence(
-            incoming.participantId,
-            () => {
-              if (!disposed) {
-                setRevealed(true);
-              }
-            },
-            () => undefined,
-          );
-        },
-        onDrawVoided: () => {
-          if (disposed) {
-            return;
-          }
-          renderer?.endDrawSequence();
-          setReveal(null);
-          setRevealed(false);
-        },
-        onCookieChanged: () => {
-          // 有人剛拍完上傳。這一段的重點就是「他抬頭馬上看到自己」，
-          // 所以不等下一次輪詢（C30）。
-          refreshCookies();
-          // 流動模式下，新的那一張要用完整的進場動畫游進來（C33）
-          if (cookiesFlowing()) {
-            void reconcile("entrance");
-          }
-        },
-        onSettingsChanged: () => {
-          // 主持人按下切換的當下就套用，不必等輪詢，也不必重新整理（C34）
-          applyLatestSettings();
-        },
-        onSubscribed: () => {
-          // 重連後補漏；初次訂閱時等同再確認一次
-          void reconcile("initial");
-          refreshCount();
-          refreshCookies();
-          applyLatestSettings();
-        },
+          onJoined: (character) => {
+            // 餅乾在流的時候，河上裝的是照片，簽名不該混進來
+            if (!cookiesFlowing()) {
+              renderer?.enqueue(character, "entrance");
+            }
+            refreshCount();
+          },
+          onRemoved: (id) => {
+            if (!cookiesFlowing()) {
+              renderer?.remove(id);
+            }
+            refreshCount();
+          },
+          onUpdated: (character) => {
+            // 重畫（C28）：同一隻角色換一張圖，人數沒變所以不必重算
+            if (!cookiesFlowing()) {
+              renderer?.replace(character);
+            }
+          },
+          onDrawReveal: (incoming) => {
+            if (disposed || !renderer) {
+              return;
+            }
+            setReveal(incoming);
+            setRevealed(false);
+            renderer.playDrawSequence(
+              incoming.participantId,
+              () => {
+                if (!disposed) {
+                  setRevealed(true);
+                }
+              },
+              () => undefined,
+            );
+          },
+          onDrawVoided: () => {
+            if (disposed) {
+              return;
+            }
+            renderer?.endDrawSequence();
+            setReveal(null);
+            setRevealed(false);
+          },
+          onCookieChanged: () => {
+            // 有人剛拍完上傳。這一段的重點就是「他抬頭馬上看到自己」，
+            // 所以不等下一次輪詢（C30）。
+            refreshCookies();
+            // 流動模式下，新的那一張要用完整的進場動畫游進來（C33）
+            if (cookiesFlowing()) {
+              void reconcile("entrance");
+            }
+          },
+          onSettingsChanged: () => {
+            // 主持人按下切換的當下就套用，不必等輪詢，也不必重新整理（C34）
+            applyLatestSettings();
+          },
+          onSubscribed: () => {
+            // 重連後補漏；初次訂閱時等同再確認一次
+            void reconcile("initial");
+            refreshCount();
+            refreshCookies();
+            applyLatestSettings();
+          },
         },
         display,
       );
@@ -624,6 +625,13 @@ export function StageView({ event, stressCount = 0 }: StageViewProps) {
   return (
     <main className="relative h-dvh w-full overflow-hidden bg-ink-950">
       {/*
+        改版之後自己重整（C43）。
+
+        這一面螢幕沒有「正在作答」這種不能打斷的時刻，
+        重整頂多是世界重畫一次，所以隨時都可以。
+      */}
+      <BuildWatch safe />
+      {/*
         主持人上傳的背景圖，墊在 Pixi 畫布底下。
         畫布是透明的，所以世界的光粒與角色會直接疊在這張圖上面。
       */}
@@ -800,7 +808,11 @@ export function StageView({ event, stressCount = 0 }: StageViewProps) {
                   "掃碼把你的餅乾放上來"
                 ) : (
                   <>
-                    已經有 <span className="text-[#f2c063]">{cookiePhotos.length}</span> 張
+                    已經有{" "}
+                    <span className="text-[#f2c063]">
+                      {cookiePhotos.length}
+                    </span>{" "}
+                    張
                   </>
                 )}
               </p>
@@ -843,7 +855,11 @@ export function StageView({ event, stressCount = 0 }: StageViewProps) {
       ) : null}
 
       {/* 主視覺文字：不動的那一半。抽獎揭曉與得獎者牆期間讓位。 */}
-      {stressCount === 0 && reveal === null && !showWall && !showCookieWall && !testMode ? (
+      {stressCount === 0 &&
+      reveal === null &&
+      !showWall &&
+      !showCookieWall &&
+      !testMode ? (
         <StagePoster poster={stageConfig.poster} />
       ) : null}
 
@@ -856,7 +872,11 @@ export function StageView({ event, stressCount = 0 }: StageViewProps) {
         主持人關 QR 的意思是「我要一個乾淨的畫面」，
         留一行活動名稱在角落只會跟左側的主視覺文字打架。
       */}
-      {!showStandby && !showWall && !showCookieWall && stageConfig.showQr && !testMode ? (
+      {!showStandby &&
+      !showWall &&
+      !showCookieWall &&
+      stageConfig.showQr &&
+      !testMode ? (
         <header className="pointer-events-none absolute top-0 right-0 left-0 flex items-baseline justify-between px-10 py-7">
           <div className="flex items-center gap-5">
             {snapshot.logoUrl ? (
@@ -898,9 +918,7 @@ export function StageView({ event, stressCount = 0 }: StageViewProps) {
       ) : null}
 
       {/* 結束：中獎者牆 */}
-      {showWall ? (
-        <WinnersWall draws={winners} eventName={event.name} />
-      ) : null}
+      {showWall ? <WinnersWall draws={winners} eventName={event.name} /> : null}
 
       {snapshot.bgmUrl ? <BgmPlayer url={snapshot.bgmUrl} /> : null}
 
@@ -917,33 +935,33 @@ export function StageView({ event, stressCount = 0 }: StageViewProps) {
             }`}
           />
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-end pb-[12vh]">
-          <p
-            className={`text-sm tracking-[0.4em] text-signal-400/90 uppercase transition-all duration-1000 ease-world ${
-              revealed
-                ? "translate-y-0 opacity-100"
-                : "translate-y-4 opacity-0"
-            }`}
-          >
-            {reveal.prizeName}
-          </p>
-          <p
-            className={`mt-5 text-6xl leading-tight font-light text-ink-100 transition-all delay-200 duration-1000 ease-world ${
-              revealed
-                ? "translate-y-0 opacity-100"
-                : "translate-y-6 opacity-0"
-            }`}
-          >
-            {reveal.displayName}
-          </p>
-          {reveal.characterName ? (
             <p
-              className={`mt-4 text-xl font-light text-ink-300 transition-all delay-500 duration-1000 ease-world ${
-                revealed ? "opacity-100" : "opacity-0"
+              className={`text-sm tracking-[0.4em] text-signal-400/90 uppercase transition-all duration-1000 ease-world ${
+                revealed
+                  ? "translate-y-0 opacity-100"
+                  : "translate-y-4 opacity-0"
               }`}
             >
-              {reveal.characterName}
+              {reveal.prizeName}
             </p>
-          ) : null}
+            <p
+              className={`mt-5 text-6xl leading-tight font-light text-ink-100 transition-all delay-200 duration-1000 ease-world ${
+                revealed
+                  ? "translate-y-0 opacity-100"
+                  : "translate-y-6 opacity-0"
+              }`}
+            >
+              {reveal.displayName}
+            </p>
+            {reveal.characterName ? (
+              <p
+                className={`mt-4 text-xl font-light text-ink-300 transition-all delay-500 duration-1000 ease-world ${
+                  revealed ? "opacity-100" : "opacity-0"
+                }`}
+              >
+                {reveal.characterName}
+              </p>
+            ) : null}
           </div>
         </>
       ) : null}

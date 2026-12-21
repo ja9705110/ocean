@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FlowBackdrop } from "@/components/trivia/FlowBackdrop";
+import { BuildWatch } from "@/components/common/BuildWatch";
 import { BgmPlayer } from "@/components/trivia/BgmPlayer";
 import { EndingStory } from "@/components/trivia/EndingStory";
 import { getOrCreateDeviceToken } from "@/lib/device";
@@ -262,6 +263,11 @@ export function TriviaPlay({ slug = DEFAULT_SLUG }: TriviaPlayProps = {}) {
   return (
     <main className="relative min-h-dvh bg-[#050c1c] pb-16 text-[#ffeccb]">
       <FlowBackdrop />
+      {/*
+        改版之後自己重整（C43）。答題中不動——
+        那一下重整等於把人踢出這一題。
+      */}
+      <BuildWatch safe={phase === "cover" || phase === "result"} />
       {musicUrl ? <BgmPlayer url={musicUrl} started={started} /> : null}
 
       <div className="pt-[max(1.5rem,env(safe-area-inset-top))]">

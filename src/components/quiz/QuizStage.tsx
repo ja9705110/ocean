@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CreatureMark } from "@/components/quiz/CreatureMark";
+import { BuildWatch } from "@/components/common/BuildWatch";
 import { LobbyBoard } from "@/components/quiz/LobbyBoard";
 import { PodiumAward } from "@/components/quiz/PodiumAward";
 import { subscribeQuizSession } from "@/lib/quiz/realtime";
@@ -168,6 +169,18 @@ export function QuizStage({ sessionId }: QuizStageProps) {
       className="relative min-h-dvh overflow-hidden bg-[var(--q-bg)] text-[var(--q-text)]"
     >
       <WaterBackdrop />
+      {/*
+        改版之後自己重整（C43）。作答中不動——那時候重整，
+        大螢幕會在全場盯著的時候黑一下。
+      */}
+      <BuildWatch
+        safe={
+          state === null ||
+          state.phase === "idle" ||
+          state.phase === "scoreboard" ||
+          state.phase === "awards"
+        }
+      />
 
       <div className="relative flex min-h-dvh flex-col px-[4vw] py-[3vh]">
         {error ? (

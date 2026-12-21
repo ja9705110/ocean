@@ -551,9 +551,27 @@ grant execute on function public.start_quiz_question(uuid, uuid) to authenticate
 
 -- 'auto' 是新的合法值，舊的檢查約束會擋下來
 alter table public.game_sessions drop constraint if exists game_sessions_phase_valid;
+
+/*
+  這裡要用 not valid。
+
+  setup_all.sql 是把所有 migration 接起來一次跑完的，而且會被
+  重複執行。後面的 c37 又會把這條約束放寬，多一個 'awards'。
+
+  所以在一個已經用過頒獎功能的資料庫上重跑時，順序會變成：
+  先走到這裡、把 c37 那條寬的刪掉、換成這條窄的——然後資料庫裡
+  那筆 phase = 'awards' 的場次就會讓整份安裝檔停在這一行。
+  現場的症狀是主持人完全裝不起來，而且錯誤訊息指向一筆
+  他根本不知道存在的舊資料。
+
+  not valid 的意思是「從現在起寫進來的要符合，既有的不回頭檢查」。
+  這條只是中繼狀態，幾千行之後就會被 c37 換成完整的那一條，
+  由那一條負責真正的驗證。
+*/
 alter table public.game_sessions
   add constraint game_sessions_phase_valid
-  check (phase in ('idle', 'auto', 'prep', 'answer', 'reveal', 'scoreboard'));
+  check (phase in ('idle', 'auto', 'prep', 'answer', 'reveal', 'scoreboard'))
+  not valid;
 
 -- ============================================================
 -- 讓 PostgREST 立即看見上面的變更

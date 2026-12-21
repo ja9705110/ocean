@@ -92,11 +92,24 @@ alter table public.game_sessions
 alter table public.game_sessions
   add column if not exists phase text not null default 'idle';
 
+/*
+  not valid：這條只是中繼狀態。
+
+  後面的 q2 會多一個 'auto'、c37 再多一個 'awards'，最後那一條才是
+  真正生效的。setup_all.sql 把所有 migration 接起來重複執行時，
+  走到這裡的資料庫可能已經有 phase = 'awards' 的場次了——
+  用一般的 add constraint 會當場擋下來，整份安裝檔停在這一行，
+  而錯誤訊息指向一筆主持人根本不知道存在的舊資料。
+
+  not valid 只管之後寫進來的，不回頭檢查既有的。
+  真正的驗證由 c37 那一條負責。
+*/
 do $$
 begin
   alter table public.game_sessions
     add constraint game_sessions_phase_valid
-    check (phase in ('idle', 'prep', 'answer', 'reveal', 'scoreboard'));
+    check (phase in ('idle', 'prep', 'answer', 'reveal', 'scoreboard'))
+    not valid;
 exception when duplicate_object then null;
 end $$;
 
